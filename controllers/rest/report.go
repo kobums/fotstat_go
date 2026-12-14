@@ -183,43 +183,6 @@ func matchRecordStats(tp teamPeriod, today string) []playerStat {
 	return stats
 }
 
-// absentGames 는 부상 기간에 걸친(오늘까지 열린) 팀 경기 수를 센다.
-// lib/injury.ts 의 injuryCoversMatch / absentGamesFor 와 동일 규칙.
-func absentGames(spells []models.Injury, matches []models.Match, today string) int {
-	if len(spells) == 0 {
-		return 0
-	}
-	cnt := 0
-	for _, m := range matches {
-		d := day(m.Matchdate)
-		if d == "" || d > today {
-			continue // 아직 열리지 않은 경기는 결장 아님
-		}
-		for _, inj := range spells {
-			if injuryCoversMatch(inj, m.Matchdate) {
-				cnt++
-				break
-			}
-		}
-	}
-	return cnt
-}
-
-// injuryCoversMatch: 발생일 다음 날부터 복귀일 당일까지의 경기를 부상 기간으로 본다.
-// 복귀일 빈값("") = 아직 부상 중. 백엔드 record.go injuryConflict 와 같은 날짜 규칙.
-func injuryCoversMatch(inj models.Injury, matchdate string) bool {
-	start := day(inj.Startdate)
-	if start == "" {
-		return false
-	}
-	d := day(matchdate)
-	if d == "" || d <= start {
-		return false
-	}
-	end := day(inj.Returndate)
-	return end == "" || d <= end
-}
-
 // recordSheetTitle: 기간이 한 달 안이면 "M월 경기기록표", 부분 지정이면 범위, 없으면 전체.
 // 웹 SeasonReportPage.recordSheetTitle 과 동일.
 func recordSheetTitle(start, end string) string {

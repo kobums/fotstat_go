@@ -16,9 +16,8 @@ type AttendanceController struct {
 }
 
 // trainingInjuryConflict reports whether the given player is injured on the
-// training date. record 의 injuryConflict 와 동일 정책 — 부상 기간에 걸치면 참석
-// 입력을 차단하되, 발생일 당일 훈련은 허용한다(훈련 중 부상 = 그날까지는 뛴 것).
-// 즉 차단 범위는 발생일 다음 날부터 복귀일까지(i_returndate NULL 이면 계속 차단).
+// training date. record 의 injuryConflict 와 같은 부상 기간 규칙(injuryrule.go)으로
+// 참석 입력을 막는다.
 func (c *AttendanceController) trainingInjuryConflict(conn *models.Connection, training int, player int) error {
 	if training == 0 || player == 0 {
 		return nil
@@ -29,20 +28,7 @@ func (c *AttendanceController) trainingInjuryConflict(conn *models.Connection, t
 		return nil
 	}
 
-	// tr_trainingdate 는 DATETIME, injury 날짜는 DATE 이므로 날짜 부분만 비교한다.
-	trainingdate := t.Trainingdate
-	if len(trainingdate) >= 10 {
-		trainingdate = trainingdate[:10]
-	}
-
-	injuryManager := models.NewInjuryManager(conn)
-	cnt := injuryManager.Count([]interface{}{
-		models.Where{Column: "player", Value: player, Compare: "="},
-		models.Custom{Query: "i_startdate < ?", Params: []interface{}{trainingdate}},
-		models.Custom{Query: "(i_returndate is null or i_returndate >= ?)", Params: []interface{}{trainingdate}},
-	})
-
-	if cnt > 0 {
+	if playerInjuredOn(conn, player, t.Trainingdate) {
 		return errors.New("injured player cannot attend this training")
 	}
 
