@@ -10,7 +10,6 @@ package rest
 
 import (
 	"errors"
-	"fmt"
 
 	"fotstat/controllers"
 	"fotstat/models"
@@ -118,44 +117,71 @@ func ownsRecordTarget(conn *models.Connection, user *models.User, quarterId int,
 }
 
 // Index/Count 용 강제 스코프 — 클라이언트 필터와 무관하게 AND 로 결합되어
-// 요청 사용자 소유 범위 밖의 행은 조회되지 않는다. user.Id 는 JWT 유래 정수라 안전.
+// 요청 사용자 소유 범위 밖의 행은 조회되지 않는다. 사용자 id 는 ? 에 바인딩한다.
+
+// 요청 사용자 소유 id 목록 서브쿼리. ? 하나에 사용자 id 가 들어간다.
+const (
+	ownedTeamIds     = "select t_id from team_tb where t_user = ?"
+	ownedPlayerIds   = "select p_id from player_tb join team_tb on p_team = t_id where t_user = ?"
+	ownedMatchIds    = "select m_id from match_tb join team_tb on m_team = t_id where t_user = ?"
+	ownedQuarterIds  = "select q_id from quarter_tb join match_tb on q_match = m_id join team_tb on m_team = t_id where t_user = ?"
+	ownedTrainingIds = "select tr_id from training_tb join team_tb on tr_team = t_id where t_user = ?"
+)
+
+// ownedIn 은 "column in (소유 id 서브쿼리)" 조건을 만든다.
+func ownedIn(column string, ownedIds string, user *models.User) models.Custom {
+	return models.Custom{Query: column + " in (" + ownedIds + ")", Params: []interface{}{user.Id}}
+}
 
 func ownTeamScope(user *models.User) models.Custom {
-	return models.Custom{Query: fmt.Sprintf("t_user = %d", user.Id)}
+	return models.Custom{Query: "t_user = ?", Params: []interface{}{user.Id}}
 }
 
 func ownPlayerScope(user *models.User) models.Custom {
-	return models.Custom{Query: fmt.Sprintf("p_team in (select t_id from team_tb where t_user = %d)", user.Id)}
+	return ownedIn("p_team", ownedTeamIds, user)
 }
 
 func ownMatchScope(user *models.User) models.Custom {
-	return models.Custom{Query: fmt.Sprintf("m_team in (select t_id from team_tb where t_user = %d)", user.Id)}
+	return ownedIn("m_team", ownedTeamIds, user)
 }
 
 func ownQuarterScope(user *models.User) models.Custom {
-	return models.Custom{Query: fmt.Sprintf("q_match in (select m_id from match_tb join team_tb on m_team = t_id where t_user = %d)", user.Id)}
+	return ownedIn("q_match", ownedMatchIds, user)
 }
 
 func ownRecordScope(user *models.User) models.Custom {
-	return models.Custom{Query: fmt.Sprintf("r_quarter in (select q_id from quarter_tb join match_tb on q_match = m_id join team_tb on m_team = t_id where t_user = %d)", user.Id)}
+	return ownedIn("r_quarter", ownedQuarterIds, user)
 }
 
 func ownUserScope(user *models.User) models.Custom {
-	return models.Custom{Query: fmt.Sprintf("u_id = %d", user.Id)}
+	return models.Custom{Query: "u_id = ?", Params: []interface{}{user.Id}}
 }
 
 func ownInjuryScope(user *models.User) models.Custom {
-	return models.Custom{Query: fmt.Sprintf("i_player in (select p_id from player_tb join team_tb on p_team = t_id where t_user = %d)", user.Id)}
+	return ownedIn("i_player", ownedPlayerIds, user)
 }
 
 func ownInbodyScope(user *models.User) models.Custom {
-	return models.Custom{Query: fmt.Sprintf("ib_player in (select p_id from player_tb join team_tb on p_team = t_id where t_user = %d)", user.Id)}
+	return ownedIn("ib_player", ownedPlayerIds, user)
 }
 
 func ownTrainingScope(user *models.User) models.Custom {
-	return models.Custom{Query: fmt.Sprintf("tr_team in (select t_id from team_tb where t_user = %d)", user.Id)}
+	return ownedIn("tr_team", ownedTeamIds, user)
 }
 
 func ownAttendanceScope(user *models.User) models.Custom {
-	return models.Custom{Query: fmt.Sprintf("a_training in (select tr_id from training_tb join team_tb on tr_team = t_id where t_user = %d)", user.Id)}
+	return ownedIn("a_training", ownedTrainingIds, user)
+}
+
+// Index/Count 의 ?team= 필터 — 그 팀 선수(또는 훈련)의 행만 고른다. 소유 스코프와 AND 로
+// 결합되므로 남의 팀 id 를 넣어도 빈 결과다.
+
+// teamPlayerFilter 는 column(선수 id 컬럼)이 그 팀 선수인 행만 고른다.
+func teamPlayerFilter(column string, teamId int) models.Custom {
+	return models.Custom{Query: column + " in (select p_id from player_tb where p_team = ?)", Params: []interface{}{teamId}}
+}
+
+// teamTrainingFilter 는 column(훈련 id 컬럼)이 그 팀 훈련인 행만 고른다.
+func teamTrainingFilter(column string, teamId int) models.Custom {
+	return models.Custom{Query: column + " in (select tr_id from training_tb where tr_team = ?)", Params: []interface{}{teamId}}
 }

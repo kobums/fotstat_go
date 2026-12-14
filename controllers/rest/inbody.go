@@ -7,7 +7,6 @@ import (
 	"fotstat/models"
 
 	"errors"
-	"fmt"
 	"strings"
 )
 
@@ -71,7 +70,7 @@ func (c *InbodyController) Index(page int, pagesize int) {
     // team 필터: 해당 팀 소속 선수들의 측정만 (player_tb 서브쿼리)
     _team := c.Geti("team")
     if _team != 0 {
-        args = append(args, models.Custom{Query: fmt.Sprintf("ib_player in (select p_id from player_tb where p_team = %d)", _team)})
+        args = append(args, teamPlayerFilter("ib_player", _team))
     }
     _starttestdate := c.Get("starttestdate")
     _endtestdate := c.Get("endtestdate")
@@ -149,7 +148,7 @@ func (c *InbodyController) Count() {
     }
     _team := c.Geti("team")
     if _team != 0 {
-        args = append(args, models.Custom{Query: fmt.Sprintf("ib_player in (select p_id from player_tb where p_team = %d)", _team)})
+        args = append(args, teamPlayerFilter("ib_player", _team))
     }
 
 
@@ -247,13 +246,8 @@ func (c *InbodyController) Update(item *models.Inbody) {
 
     err := manager.Update(item)
     if err != nil {
-        c.Set("code", "error")
         // uk_inbody_player_date 충돌 — 원본 DB 에러(제약명 등)를 클라이언트에 노출하지 않는다
-        if strings.Contains(err.Error(), "Duplicate entry") {
-            c.Set("error", "measurement already exists for this player and date")
-        } else {
-            c.Set("error", err)
-        }
+        setSaveError(&c.Controller, err, "measurement already exists for this player and date")
         return
     }
 }

@@ -1,12 +1,9 @@
 package router
 
 import (
-	"fmt"
-
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 
-	"fotstat/global/jwt"
 	"fotstat/global/log"
 	"fotstat/models"
 )
@@ -24,12 +21,12 @@ func GuestAuth(c *fiber.Ctx) error {
 
 	// A unique, non-personal identifier. The "guest:" prefix lets us recognise
 	// anonymous accounts; no email, password or name is collected.
-	email := fmt.Sprintf("guest:%s", uuid.NewString())
+	email := models.GuestEmailPrefix + uuid.NewString()
 
 	newUser := &models.UserUpdate{
 		Email:    email,
 		Password: "",
-		Name:     "게스트",
+		Name:     guestUserName,
 	}
 
 	if err := userManager.Insert(newUser); err != nil {
@@ -40,25 +37,10 @@ func GuestAuth(c *fiber.Ctx) error {
 	user := &models.User{
 		Id:    userManager.GetIdentity(),
 		Email: email,
-		Name:  "게스트",
+		Name:  guestUserName,
 	}
 
-	token := jwt.MakeToken(*user)
-
-	// Issue a refresh token so the guest session survives access-JWT expiry
+	// The refresh token lets the guest session survive access-JWT expiry
 	// without forcing a brand-new guest account on next launch.
-	refresh, err := models.CreateRefreshToken(conn, user.Id)
-	if err != nil {
-		log.Error().Str("error", err.Error()).Msg("Guest auth: create refresh token")
-	}
-
-	resp := fiber.Map{
-		"code":  "ok",
-		"token": token,
-		"user":  user,
-	}
-	if refresh != "" {
-		resp["refresh"] = refresh
-	}
-	return c.JSON(resp)
+	return c.JSON(issueSession(conn, user, "Guest auth: create refresh token"))
 }

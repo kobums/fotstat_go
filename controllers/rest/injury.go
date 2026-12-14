@@ -7,7 +7,6 @@ import (
 	"fotstat/models"
 
     "errors"
-    "fmt"
     "strings"
 )
 
@@ -67,7 +66,7 @@ func (c *InjuryController) Index(page int, pagesize int) {
     // team 필터: 해당 팀 소속 선수들의 부상만 (player_tb 서브쿼리)
     _team := c.Geti("team")
     if _team != 0 {
-        args = append(args, models.Custom{Query: fmt.Sprintf("i_player in (select p_id from player_tb where p_team = %d)", _team)})
+        args = append(args, teamPlayerFilter("i_player", _team))
     }
     // active=1 이면 아직 복귀 전(부상 중)인 기록만
     _active := c.Geti("active")
@@ -150,7 +149,7 @@ func (c *InjuryController) Count() {
     }
     _team := c.Geti("team")
     if _team != 0 {
-        args = append(args, models.Custom{Query: fmt.Sprintf("i_player in (select p_id from player_tb where p_team = %d)", _team)})
+        args = append(args, teamPlayerFilter("i_player", _team))
     }
     _active := c.Geti("active")
     if _active != 0 {

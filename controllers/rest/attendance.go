@@ -7,7 +7,6 @@ import (
 	"fotstat/models"
 
 	"errors"
-	"fmt"
 	"strings"
 )
 
@@ -16,9 +15,8 @@ type AttendanceController struct {
 }
 
 // trainingInjuryConflict reports whether the given player is injured on the
-// training date. record 의 injuryConflict 와 동일 정책 — 부상 기간에 걸치면 참석
-// 입력을 차단하되, 발생일 당일 훈련은 허용한다(훈련 중 부상 = 그날까지는 뛴 것).
-// 즉 차단 범위는 발생일 다음 날부터 복귀일까지(i_returndate NULL 이면 계속 차단).
+// training date. record 의 injuryConflict 와 같은 부상 기간 규칙(injuryrule.go)으로
+// 참석 입력을 막는다.
 func (c *AttendanceController) trainingInjuryConflict(conn *models.Connection, training int, player int) error {
 	if training == 0 || player == 0 {
 		return nil
@@ -29,20 +27,7 @@ func (c *AttendanceController) trainingInjuryConflict(conn *models.Connection, t
 		return nil
 	}
 
-	// tr_trainingdate 는 DATETIME, injury 날짜는 DATE 이므로 날짜 부분만 비교한다.
-	trainingdate := t.Trainingdate
-	if len(trainingdate) >= 10 {
-		trainingdate = trainingdate[:10]
-	}
-
-	injuryManager := models.NewInjuryManager(conn)
-	cnt := injuryManager.Count([]interface{}{
-		models.Where{Column: "player", Value: player, Compare: "="},
-		models.Custom{Query: "i_startdate < ?", Params: []interface{}{trainingdate}},
-		models.Custom{Query: "(i_returndate is null or i_returndate >= ?)", Params: []interface{}{trainingdate}},
-	})
-
-	if cnt > 0 {
+	if playerInjuredOn(conn, player, t.Trainingdate) {
 		return errors.New("injured player cannot attend this training")
 	}
 
@@ -93,7 +78,7 @@ func (c *AttendanceController) Index(page int, pagesize int) {
     // team 필터: 해당 팀 훈련의 참석만 (training_tb 서브쿼리) — 팀 단위 집계용
     _team := c.Geti("team")
     if _team != 0 {
-        args = append(args, models.Custom{Query: fmt.Sprintf("a_training in (select tr_id from training_tb where tr_team = %d)", _team)})
+        args = append(args, teamTrainingFilter("a_training", _team))
     }
 
 
@@ -181,8 +166,7 @@ func (c *AttendanceController) Insert(item *models.Attendance) {
     }
 
     if err := c.trainingInjuryConflict(conn, item.Training, item.Player); err != nil {
-        c.Set("code", "error")
-        c.Set("error", err.Error())
+        setRuleError(&c.Controller, err)
         return
     }
 
@@ -222,8 +206,7 @@ func (c *AttendanceController) Insertbatch(item *[]models.Attendance) {
             return
         }
         if err := c.trainingInjuryConflict(conn, (*item)[i].Training, (*item)[i].Player); err != nil {
-            c.Set("code", "error")
-            c.Set("error", err.Error())
+            setRuleError(&c.Controller, err)
             return
         }
     }
@@ -260,20 +243,14 @@ func (c *AttendanceController) Update(item *models.Attendance) {
     }
 
     if err := c.trainingInjuryConflict(conn, item.Training, item.Player); err != nil {
-        c.Set("code", "error")
-        c.Set("error", err.Error())
+        setRuleError(&c.Controller, err)
         return
     }
 
     err := manager.Update(item)
     if err != nil {
-        c.Set("code", "error")
         // uq_attendance_training_player 충돌 — 원본 DB 에러(제약명 등)를 클라이언트에 노출하지 않는다
-        if strings.Contains(err.Error(), "Duplicate entry") {
-            c.Set("error", "attendance already exists for this training and player")
-        } else {
-            c.Set("error", err)
-        }
+        setSaveError(&c.Controller, err, "attendance already exists for this training and player")
         return
     }
 }
