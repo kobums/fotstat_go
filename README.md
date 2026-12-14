@@ -42,43 +42,33 @@ fotstat_go/
 │   └── http.go                  # Fiber 서버 설정 (CORS, 정적파일 등)
 ├── router/
 │   ├── router.go                # 라우터 초기화 및 그룹 설정
-│   ├── auth.go                  # JWT 미들웨어 및 인증 검증
-│   └── routers/                 # 도메인별 라우트
-│       ├── user.go
-│       ├── team.go
-│       ├── player.go
-│       ├── match.go
-│       ├── quarter.go           # PUT /quarter/awaygoals 포함
-│       ├── record.go            # PUT /record/stats 포함 (부상 기간 입력 차단)
-│       ├── injury.go            # 부상 이력 CRUD
-│       └── upload.go
+│   ├── auth.go                  # JWT 미들웨어, 이메일 로그인
+│   ├── session.go               # 로그인 응답(JWT+refresh)·401 공용 헬퍼
+│   ├── apple_auth.go / guest_auth.go / refresh.go / account.go
+│   └── routers/                 # 도메인별 라우트 (gomachine 생성)
 ├── controllers/
+│   ├── controllers.go           # 컨트롤러 기반 타입
+│   ├── api/upload.go            # 이미지 업로드
 │   └── rest/                    # 도메인별 비즈니스 로직
-│       ├── user.go
-│       ├── team.go
-│       ├── player.go
-│       ├── match.go
-│       ├── quarter.go
-│       ├── record.go
-│       └── injury.go
-├── models/                      # 도메인 모델 및 DB 연결
+│       ├── user.go, team.go, player.go, match.go, quarter.go, record.go,
+│       │   injury.go, inbody.go, training.go, attendance.go
+│       ├── ownership.go         # 소유권 검증·소유 스코프 (IDOR 방지)
+│       ├── injuryrule.go        # 부상 기간 규칙 (기록·참석 차단, 결장 집계)
+│       ├── teamperiod.go        # 팀·기간 집계 공용 조회 (리포트·선수 통계)
+│       ├── report.go            # 경기기록표 xlsx
+│       ├── playerstats.go       # 선수 상세 통계
+│       └── response.go          # 오류 응답 헬퍼
+├── models/                      # 도메인 모델(gomachine 생성) 및 DB 연결
 │   ├── db.go
-│   ├── cache.go
-│   ├── user.go
-│   ├── team.go
-│   ├── player.go
-│   ├── match.go
-│   ├── quarter.go
-│   ├── record.go
-│   └── injury.go
+│   ├── account.go               # 계정 이메일 접두사·이메일로 사용자 찾기
+│   ├── refresh_token.go / apple_token.go
+│   └── {user,team,player,match,quarter,record,injury,inbody,training,attendance}.go
 ├── global/
 │   ├── config/                  # 환경 설정 로더
 │   ├── jwt/                     # JWT 생성 및 bcrypt 유틸리티
+│   ├── apple/                   # Sign in with Apple 토큰 교환·폐기
 │   ├── log/                     # 로거 초기화
 │   └── setting/                 # 전역 설정 싱글톤
-├── go-basic.sql                 # 기본 스키마 SQL
-├── migration_add_quarter_duration.sql
-├── migration_add_quarter_awaygoals.sql
 ├── docker-compose.yml
 ├── dockerfile
 ├── Makefile
@@ -191,19 +181,13 @@ fotstat_go/
 ### 1. 환경 설정
 
 ```bash
-cp .env.yml.example .env.yml
+cp .env.example .env.yml
 # .env.yml 에서 DB 접속 정보 수정
 ```
 
 ### 2. 데이터베이스 초기화
 
-```bash
-mysql -u root -p fotstat < go-basic.sql
-mysql -u root -p fotstat < migration_add_quarter_duration.sql
-mysql -u root -p fotstat < migration_add_quarter_awaygoals.sql
-```
-
-> 전체 스키마·마이그레이션은 모노레포 `db/`에서 관리한다. 부상 기능은 `db/migration_009_add_injury.sql`(injury_tb) 적용이 필요하다.
+> 스키마·마이그레이션 SQL 은 이 저장소에 없고(`*.sql` 은 gitignore) 모노레포 `db/`(`schema.sql`, `migration_NNN_*.sql`)에서 관리한다.
 
 ### 3. 실행
 
@@ -212,7 +196,7 @@ go mod tidy
 make run
 ```
 
-서버는 기본 포트 **8007**에서 실행됩니다.
+서버는 `.env.yml` 의 `port`(기본 예시 **8009**)에서 실행됩니다.
 
 ---
 
@@ -223,7 +207,7 @@ make run
 docker-compose up -d
 
 # 로그 확인
-docker-compose logs -f backend
+docker-compose logs -f fotstat_go
 ```
 
 ---
