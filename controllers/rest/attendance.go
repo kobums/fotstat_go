@@ -7,7 +7,6 @@ import (
 	"fotstat/models"
 
 	"errors"
-	"fmt"
 	"strings"
 )
 
@@ -79,7 +78,7 @@ func (c *AttendanceController) Index(page int, pagesize int) {
     // team 필터: 해당 팀 훈련의 참석만 (training_tb 서브쿼리) — 팀 단위 집계용
     _team := c.Geti("team")
     if _team != 0 {
-        args = append(args, models.Custom{Query: fmt.Sprintf("a_training in (select tr_id from training_tb where tr_team = %d)", _team)})
+        args = append(args, teamTrainingFilter("a_training", _team))
     }
 
 

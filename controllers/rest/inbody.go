@@ -7,7 +7,6 @@ import (
 	"fotstat/models"
 
 	"errors"
-	"fmt"
 	"strings"
 )
 
@@ -71,7 +70,7 @@ func (c *InbodyController) Index(page int, pagesize int) {
     // team 필터: 해당 팀 소속 선수들의 측정만 (player_tb 서브쿼리)
     _team := c.Geti("team")
     if _team != 0 {
-        args = append(args, models.Custom{Query: fmt.Sprintf("ib_player in (select p_id from player_tb where p_team = %d)", _team)})
+        args = append(args, teamPlayerFilter("ib_player", _team))
     }
     _starttestdate := c.Get("starttestdate")
     _endtestdate := c.Get("endtestdate")
@@ -149,7 +148,7 @@ func (c *InbodyController) Count() {
     }
     _team := c.Geti("team")
     if _team != 0 {
-        args = append(args, models.Custom{Query: fmt.Sprintf("ib_player in (select p_id from player_tb where p_team = %d)", _team)})
+        args = append(args, teamPlayerFilter("ib_player", _team))
     }
 
 
