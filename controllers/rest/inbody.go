@@ -247,13 +247,8 @@ func (c *InbodyController) Update(item *models.Inbody) {
 
     err := manager.Update(item)
     if err != nil {
-        c.Set("code", "error")
         // uk_inbody_player_date 충돌 — 원본 DB 에러(제약명 등)를 클라이언트에 노출하지 않는다
-        if strings.Contains(err.Error(), "Duplicate entry") {
-            c.Set("error", "measurement already exists for this player and date")
-        } else {
-            c.Set("error", err)
-        }
+        setSaveError(&c.Controller, err, "measurement already exists for this player and date")
         return
     }
 }

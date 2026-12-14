@@ -13,6 +13,23 @@ type TeamController struct {
 	controllers.Controller
 }
 
+// 팀 쿼터 기본 시간(분). 기본값은 DB t_duration 기본값, 상한은 클라이언트 검증 범위와 같다.
+const (
+	defaultTeamDuration = 45
+	maxTeamDuration     = 120
+)
+
+// teamDuration 은 요청의 쿼터 기본 시간을 보정한다: 0 이하(미전송)면 fallback, 상한은 maxTeamDuration.
+func teamDuration(duration int, fallback int) int {
+	if duration <= 0 {
+		return fallback
+	}
+	if duration > maxTeamDuration {
+		return maxTeamDuration
+	}
+	return duration
+}
+
 func (c *TeamController) Read(id int64) {
     
     
@@ -195,12 +212,8 @@ func (c *TeamController) Insert(item *models.Team) {
     }
     item.User = int(user.Id)
 
-    // 쿼터 기본 시간 미지정(구버전 클라이언트 포함) 시 45분, 상한 120분 (클라이언트 검증과 동일 범위)
-    if item.Duration <= 0 {
-        item.Duration = 45
-    } else if item.Duration > 120 {
-        item.Duration = 120
-    }
+    // 쿼터 기본 시간 미지정(구버전 클라이언트 포함) 시 기본값, 상한 적용
+    item.Duration = teamDuration(item.Duration, defaultTeamDuration)
 
 	conn := c.NewConnection()
 
@@ -236,11 +249,7 @@ func (c *TeamController) Insertbatch(item *[]models.Team) {
 
     for i := 0; i < rows; i++ {
         (*item)[i].User = int(user.Id)   // 소유자 서버 강제 지정
-        if (*item)[i].Duration <= 0 {
-            (*item)[i].Duration = 45
-        } else if (*item)[i].Duration > 120 {
-            (*item)[i].Duration = 120
-        }
+        (*item)[i].Duration = teamDuration((*item)[i].Duration, defaultTeamDuration)
 
 	    err := manager.Insert(&((*item)[i]))
         if err != nil {
@@ -270,12 +279,8 @@ func (c *TeamController) Update(item *models.Team) {
     }
     item.User = existing.User
 
-    // duration 미전송(구버전 클라이언트) 시 기존 값 유지 — 0으로 덮어쓰기 방지. 상한 120분
-    if item.Duration <= 0 {
-        item.Duration = existing.Duration
-    } else if item.Duration > 120 {
-        item.Duration = 120
-    }
+    // duration 미전송(구버전 클라이언트) 시 기존 값 유지 — 0으로 덮어쓰기 방지. 상한 적용
+    item.Duration = teamDuration(item.Duration, existing.Duration)
 
     err := manager.Update(item)
     if err != nil {

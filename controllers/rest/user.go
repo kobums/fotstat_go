@@ -27,6 +27,24 @@ func checkSignupEmail(c *UserController, email string) error {
     return nil
 }
 
+// prepareSignup 은 가입(Insert·Insertbatch) 입력을 정리·검증하고 비밀번호를 해시한다.
+// id 지정 삽입을 막고, 이메일은 앞뒤 공백을 뗀 뒤 checkSignupEmail 로 검사한다.
+// 해시 실패 시 비밀번호를 바꾸지 않는 것은 기존 동작 그대로다.
+func prepareSignup(c *UserController, item *models.UserUpdate) error {
+    item.Id = 0
+    item.Email = strings.TrimSpace(item.Email)
+    if err := checkSignupEmail(c, item.Email); err != nil {
+        return err
+    }
+    if item.Password == "" {
+        return errors.New("password is required")
+    }
+    if hashed, err := jwt.GeneratePasswd(item.Password); err == nil {
+        item.Password = hashed
+    }
+    return nil
+}
+
 func (c *UserController) Read(id int64) {
 
     // 본인 계정만 조회 가능 — 타인 이메일/비밀번호 해시 노출 차단
@@ -208,24 +226,11 @@ func (c *UserController) Count() {
 func (c *UserController) Insert(item *models.UserUpdate) {
 
     // 비로그인으로도 호출되는 가입 경로 — id 지정 삽입과 이메일 중복 가입을 막는다
-    item.Id = 0
-    item.Email = strings.TrimSpace(item.Email)
-    if err := checkSignupEmail(c, item.Email); err != nil {
+    if err := prepareSignup(c, item); err != nil {
         c.Error(err)
         return
     }
-    if item.Password == "" {
-        c.Error(errors.New("password is required"))
-        return
-    }
 
-    if item.Password != "" {
-        hashed, err := jwt.GeneratePasswd(item.Password)
-        if err == nil {
-            item.Password = hashed
-        }
-    }
-    
 
 	conn := c.NewConnection()
     
@@ -257,24 +262,11 @@ func (c *UserController) Insertbatch(item *[]models.UserUpdate) {
 
     for i := 0; i < rows; i++ {
 
-        (*item)[i].Id = 0
-        (*item)[i].Email = strings.TrimSpace((*item)[i].Email)
-        if err := checkSignupEmail(c, (*item)[i].Email); err != nil {
+        if err := prepareSignup(c, &((*item)[i])); err != nil {
             c.Error(err)
             return
         }
-        if (*item)[i].Password == "" {
-            c.Error(errors.New("password is required"))
-            return
-        }
 
-        if (*item)[i].Password != "" {
-            hashed, err := jwt.GeneratePasswd((*item)[i].Password)
-            if err == nil {
-                (*item)[i].Password = hashed
-            }
-        }
-        
 	    err := manager.Insert(&((*item)[i]))
         if err != nil {
             c.Set("code", "error")    

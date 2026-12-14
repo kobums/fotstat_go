@@ -167,8 +167,7 @@ func (c *AttendanceController) Insert(item *models.Attendance) {
     }
 
     if err := c.trainingInjuryConflict(conn, item.Training, item.Player); err != nil {
-        c.Set("code", "error")
-        c.Set("error", err.Error())
+        setRuleError(&c.Controller, err)
         return
     }
 
@@ -208,8 +207,7 @@ func (c *AttendanceController) Insertbatch(item *[]models.Attendance) {
             return
         }
         if err := c.trainingInjuryConflict(conn, (*item)[i].Training, (*item)[i].Player); err != nil {
-            c.Set("code", "error")
-            c.Set("error", err.Error())
+            setRuleError(&c.Controller, err)
             return
         }
     }
@@ -246,20 +244,14 @@ func (c *AttendanceController) Update(item *models.Attendance) {
     }
 
     if err := c.trainingInjuryConflict(conn, item.Training, item.Player); err != nil {
-        c.Set("code", "error")
-        c.Set("error", err.Error())
+        setRuleError(&c.Controller, err)
         return
     }
 
     err := manager.Update(item)
     if err != nil {
-        c.Set("code", "error")
         // uq_attendance_training_player 충돌 — 원본 DB 에러(제약명 등)를 클라이언트에 노출하지 않는다
-        if strings.Contains(err.Error(), "Duplicate entry") {
-            c.Set("error", "attendance already exists for this training and player")
-        } else {
-            c.Set("error", err)
-        }
+        setSaveError(&c.Controller, err, "attendance already exists for this training and player")
         return
     }
 }
