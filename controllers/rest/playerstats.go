@@ -6,7 +6,7 @@ package rest
 // 필요한 것을 모두 내려준다. 그동안 클라이언트가 경기→쿼터→기록으로 fan-out 하던
 // N+1 호출을 서버 조인으로 대체한다.
 //
-// 집계 규칙은 report.go aggregate() 및 웹 aggregateTeamStats.ts / playerMatchLog.ts /
+// 집계 규칙은 report.go matchRecordStats() 및 웹 aggregateTeamStats.ts / playerMatchLog.ts /
 // lib/training.ts 와 동일하다:
 //   - 경기수 = 선수가 기록을 남긴 경기 수, 출전 시간·골·도움·카드 = 기록 합
 //   - 결장 = 부상 기간에 걸친 팀 경기 수(오늘까지, 발생일 당일 제외)
@@ -131,76 +131,27 @@ func (c *PlayerStatsController) Stats(playerId int64) {
 	c.Set("item", result)
 }
 
-// loadPlayerStatsInput 은 report.go aggregate() 와 같은 조회에 훈련·참석을 더한다.
+// loadPlayerStatsInput 은 경기기록표와 같은 팀·기간 조회(loadTeamPeriod)에 훈련·참석을 더한다.
 func loadPlayerStatsInput(conn *models.Connection, teamId int, start, end string) playerStatsInput {
-	var in playerStatsInput
-
-	in.players = models.NewPlayerManager(conn).Find([]interface{}{
-		models.Where{Column: "team", Value: teamId, Compare: "="},
-	})
-
-	in.matches = models.NewMatchManager(conn).Find(append(
-		[]interface{}{models.Where{Column: "team", Value: teamId, Compare: "="}},
-		dateRangeArgs("matchdate", start, end)...,
-	))
-	matchIds := make([]int, 0, len(in.matches))
-	for _, m := range in.matches {
-		matchIds = append(matchIds, int(m.Id))
-	}
-	if len(matchIds) > 0 {
-		in.quarters = models.NewQuarterManager(conn).Find([]interface{}{
-			models.Where{Column: "match", Value: matchIds, Compare: "in"},
-		})
-	}
-	quarterIds := make([]int, 0, len(in.quarters))
-	for _, q := range in.quarters {
-		quarterIds = append(quarterIds, int(q.Id))
-	}
-	if len(quarterIds) > 0 {
-		in.records = models.NewRecordManager(conn).Find([]interface{}{
-			models.Where{Column: "quarter", Value: quarterIds, Compare: "in"},
-		})
-	}
-
-	playerIds := make([]int, 0, len(in.players))
-	for _, p := range in.players {
-		playerIds = append(playerIds, int(p.Id))
-	}
-	if len(playerIds) > 0 {
-		in.injuries = models.NewInjuryManager(conn).Find([]interface{}{
-			models.Where{Column: "player", Value: playerIds, Compare: "in"},
-		})
+	tp := loadTeamPeriod(conn, teamId, start, end)
+	in := playerStatsInput{
+		players:  tp.players,
+		matches:  tp.matches,
+		quarters: tp.quarters,
+		records:  tp.records,
+		injuries: tp.injuries,
 	}
 
 	in.trainings = models.NewTrainingManager(conn).Find(append(
 		[]interface{}{models.Where{Column: "team", Value: teamId, Compare: "="}},
 		dateRangeArgs("trainingdate", start, end)...,
 	))
-	trainingIds := make([]int, 0, len(in.trainings))
-	for _, t := range in.trainings {
-		trainingIds = append(trainingIds, int(t.Id))
-	}
-	if len(trainingIds) > 0 {
+	if trainingIds := idList(in.trainings, func(t models.Training) int64 { return t.Id }); len(trainingIds) > 0 {
 		in.attendances = models.NewAttendanceManager(conn).Find([]interface{}{
 			models.Where{Column: "training", Value: trainingIds, Compare: "in"},
 		})
 	}
 	return in
-}
-
-// dateRangeArgs 는 datetime 컬럼에 대한 포함 범위 조건(report.go aggregate 와 동일 규칙).
-func dateRangeArgs(column, start, end string) []interface{} {
-	switch {
-	case start != "" && end != "":
-		return []interface{}{models.Where{
-			Column: column, Value: [2]string{start + " 00:00:00", end + " 23:59:59"}, Compare: "between",
-		}}
-	case start != "":
-		return []interface{}{models.Where{Column: column, Value: start + " 00:00:00", Compare: ">="}}
-	case end != "":
-		return []interface{}{models.Where{Column: column, Value: end + " 23:59:59", Compare: "<="}}
-	}
-	return nil
 }
 
 // buildPlayerStats 는 순수 집계 — DB 없이 테스트 가능.
@@ -257,10 +208,7 @@ func buildPlayerStats(in playerStatsInput, player models.Player, start, end, tod
 	}
 
 	// 부상 이력 (선수별)
-	injuriesByPlayer := make(map[int][]models.Injury)
-	for _, inj := range in.injuries {
-		injuriesByPlayer[inj.Player] = append(injuriesByPlayer[inj.Player], inj)
-	}
+	injuriesByPlayer := groupInjuriesByPlayer(in.injuries)
 
 	// 훈련 참석 — 이미 열린(오늘까지) 훈련만 분모
 	heldIds := make(map[int]struct{})

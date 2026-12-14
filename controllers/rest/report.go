@@ -82,12 +82,9 @@ func (c *ReportController) BuildMatchRecord() (data []byte, filename string, ok 
 
 	start := c.Get("start") // "YYYY-MM-DD" 또는 ""
 	end := c.Get("end")
-	today := c.Now.Datetime()
-	if len(today) >= 10 {
-		today = today[:10]
-	}
+	today := day(c.Now.Datetime())
 
-	stats := c.aggregate(conn, teamId, start, end, today)
+	stats := matchRecordStats(loadTeamPeriod(conn, teamId, start, end), today)
 
 	title := recordSheetTitle(start, end)
 	buf, err := renderMatchRecordSheet(stats, title)
@@ -117,92 +114,46 @@ func safeFilename(name string) string {
 	return string(out)
 }
 
-// aggregate 는 팀·기간에 대한 선수별 집계를 로스터 순(등번호→이름)으로 반환한다.
-func (c *ReportController) aggregate(conn *models.Connection, teamId int, start, end, today string) []playerStat {
-	// 1) 기간 내 팀 경기
-	matchArgs := []interface{}{
-		models.Where{Column: "team", Value: teamId, Compare: "="},
-	}
-	if start != "" && end != "" {
-		matchArgs = append(matchArgs, models.Where{
-			Column: "matchdate", Value: [2]string{start + " 00:00:00", end + " 23:59:59"}, Compare: "between",
-		})
-	} else if start != "" {
-		matchArgs = append(matchArgs, models.Where{Column: "matchdate", Value: start + " 00:00:00", Compare: ">="})
-	} else if end != "" {
-		matchArgs = append(matchArgs, models.Where{Column: "matchdate", Value: end + " 23:59:59", Compare: "<="})
-	}
-	matches := models.NewMatchManager(conn).Find(matchArgs)
-
-	matchIds := make([]int, 0, len(matches))
-	for _, m := range matches {
-		matchIds = append(matchIds, int(m.Id))
-	}
-
-	// 2) 그 경기들의 쿼터 → 경기별 총 시간, 쿼터→경기 매핑
+// matchRecordStats 는 팀·기간 원본(loadTeamPeriod)으로 선수별 집계를 로스터 순(등번호→이름)으로
+// 만든다. 순수 집계 — DB 없이 테스트 가능.
+func matchRecordStats(tp teamPeriod, today string) []playerStat {
+	// 1) 쿼터 → 경기별 총 시간, 쿼터→경기 매핑
 	minutesByMatch := make(map[int]int)
 	quarterToMatch := make(map[int]int)
-	quarterIds := make([]int, 0)
-	if len(matchIds) > 0 {
-		quarters := models.NewQuarterManager(conn).Find([]interface{}{
-			models.Where{Column: "match", Value: matchIds, Compare: "in"},
-		})
-		for _, q := range quarters {
-			minutesByMatch[q.Match] += q.Duration
-			quarterToMatch[int(q.Id)] = q.Match
-			quarterIds = append(quarterIds, int(q.Id))
-		}
+	for _, q := range tp.quarters {
+		minutesByMatch[q.Match] += q.Duration
+		quarterToMatch[int(q.Id)] = q.Match
 	}
 
-	// 3) 그 쿼터들의 기록 → 선수별 min/goal/assist, 참여 경기 집합
+	// 2) 기록 → 선수별 min/goal/assist, 참여 경기 집합
 	type acc struct{ min, goal, assist int }
 	perPlayer := make(map[int]*acc)
 	matchesByPlayer := make(map[int]map[int]struct{})
-	if len(quarterIds) > 0 {
-		records := models.NewRecordManager(conn).Find([]interface{}{
-			models.Where{Column: "quarter", Value: quarterIds, Compare: "in"},
-		})
-		for _, r := range records {
-			a := perPlayer[r.Player]
-			if a == nil {
-				a = &acc{}
-				perPlayer[r.Player] = a
+	for _, r := range tp.records {
+		a := perPlayer[r.Player]
+		if a == nil {
+			a = &acc{}
+			perPlayer[r.Player] = a
+		}
+		a.min += r.Min
+		a.goal += r.Goal
+		a.assist += r.Assist
+		if mId, okm := quarterToMatch[r.Quarter]; okm {
+			set := matchesByPlayer[r.Player]
+			if set == nil {
+				set = make(map[int]struct{})
+				matchesByPlayer[r.Player] = set
 			}
-			a.min += r.Min
-			a.goal += r.Goal
-			a.assist += r.Assist
-			if mId, okm := quarterToMatch[r.Quarter]; okm {
-				set := matchesByPlayer[r.Player]
-				if set == nil {
-					set = make(map[int]struct{})
-					matchesByPlayer[r.Player] = set
-				}
-				set[mId] = struct{}{}
-			}
+			set[mId] = struct{}{}
 		}
 	}
 
-	// 4) 팀 선수단 + 부상 이력
-	players := models.NewPlayerManager(conn).Find([]interface{}{
-		models.Where{Column: "team", Value: teamId, Compare: "="},
-	})
-	playerIds := make([]int, 0, len(players))
-	for _, p := range players {
-		playerIds = append(playerIds, int(p.Id))
-	}
-	injuriesByPlayer := make(map[int][]models.Injury)
-	if len(playerIds) > 0 {
-		injuries := models.NewInjuryManager(conn).Find([]interface{}{
-			models.Where{Column: "player", Value: playerIds, Compare: "in"},
-		})
-		for _, inj := range injuries {
-			injuriesByPlayer[inj.Player] = append(injuriesByPlayer[inj.Player], inj)
-		}
-	}
+	// 3) 선수별 부상 이력
+	injuriesByPlayer := groupInjuriesByPlayer(tp.injuries)
 
-	// 5) 선수별 행 조립
-	stats := make([]playerStat, 0, len(players))
-	for _, p := range players {
+	// 4) 선수별 행 조립
+	stats := make([]playerStat, 0, len(tp.players))
+	for _, p := range tp.players {
 		pid := int(p.Id)
 		st := playerStat{
 			name:     p.Name,
@@ -218,7 +169,7 @@ func (c *ReportController) aggregate(conn *models.Connection, teamId int, start,
 			st.games++
 			st.totalTime += minutesByMatch[mId]
 		}
-		st.absentGames = absentGames(injuriesByPlayer[pid], matches, today)
+		st.absentGames = absentGames(injuriesByPlayer[pid], tp.matches, today)
 		stats = append(stats, st)
 	}
 
@@ -267,13 +218,6 @@ func injuryCoversMatch(inj models.Injury, matchdate string) bool {
 	}
 	end := day(inj.Returndate)
 	return end == "" || d <= end
-}
-
-func day(date string) string {
-	if len(date) >= 10 {
-		return date[:10]
-	}
-	return date
 }
 
 // recordSheetTitle: 기간이 한 달 안이면 "M월 경기기록표", 부분 지정이면 범위, 없으면 전체.

@@ -119,3 +119,37 @@ func TestRenderMatchRecordSheet(t *testing.T) {
 	}
 }
 
+// 선수 통계와 같은 픽스처로 경기기록표 집계를 검증한다. loadTeamPeriod 는 기간 안 쿼터의
+// 기록만 읽으므로 픽스처의 기간 밖 기록(쿼터 999)은 넣지 않는다.
+func TestMatchRecordStats(t *testing.T) {
+	in, _ := fixture()
+	var records []models.Record
+	for _, r := range in.records {
+		if r.Quarter != 999 {
+			records = append(records, r)
+		}
+	}
+	tp := teamPeriod{players: in.players, matches: in.matches, quarters: in.quarters, records: records, injuries: in.injuries}
+
+	got := matchRecordStats(tp, fixtureToday)
+	want := []playerStat{
+		// 등번호 순. 300: 기록 없음, 06-02~06-10 부상 → 경기 2 결장
+		{name: "이영희", number: 1, position: "GK", absentGames: 1},
+		// 200: 경기 1·2 출전(15+20분), 골 1, 경기 시간 30+20
+		{name: "김철수", number: 7, position: "CM", games: 2, min: 35, goal: 1, totalTime: 50},
+		// 100: 경기 1·2 출전, 05-25~ 부상 중이라 경기 1·2 결장(경기 3 은 today 이후)
+		{name: "홍길동", number: 10, position: "ST", games: 2, min: 50, goal: 2, assist: 1, totalTime: 50, absentGames: 2},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("len = %d, want %d: %+v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+
+	if empty := matchRecordStats(teamPeriod{}, fixtureToday); len(empty) != 0 {
+		t.Errorf("빈 입력 = %+v", empty)
+	}
+}
