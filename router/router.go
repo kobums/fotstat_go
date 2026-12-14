@@ -2,35 +2,9 @@ package router
 
 import (
 	"fotstat/router/routers"
-	"strconv"
-	"strings"
 
 	"github.com/gofiber/fiber/v2"
 )
-
-func getArrayCommal(name string) []int64 {
-	values := strings.Split(name, ",")
-
-	var items []int64
-	for _, item := range values {
-        n, _ := strconv.ParseInt(item, 10, 64)
-		items = append(items, n)
-	}
-
-	return items
-}
-
-func getArrayCommai(name string) []int {
-	values := strings.Split(name, ",")
-
-	var items []int
-	for _, item := range values {
-        n, _ := strconv.Atoi(item)
-		items = append(items, n)
-	}
-
-	return items
-}
 
 func SetRouter(r *fiber.App) {
 
@@ -62,7 +36,6 @@ func SetRouter(r *fiber.App) {
 	apiGroup.Delete("/account", DeleteAccount)
 	apiGroup.Post("/account/upgrade", UpgradeAccount)
 	apiGroup.Post("/logout", Logout)
-
 
 	// Setup domain-specific routes
 	routers.SetupUploadRoutes(apiGroup)
