@@ -18,13 +18,10 @@ type UserController struct {
 // 이미 사용 중이면 에러를 돌려준다.
 func checkSignupEmail(c *UserController, email string) error {
     email = strings.TrimSpace(email)
-    if email == "" || strings.HasPrefix(email, "guest:") {
+    if email == "" || models.IsGuestEmail(email) {
         return errors.New("invalid email")
     }
-    conn := c.NewConnection()
-    var args []interface{}
-    args = append(args, models.Where{Column: "email", Value: email, Compare: "="})
-    if models.NewUserManager(conn).GetWhere(args) != nil {
+    if models.FindUserByEmail(c.NewConnection(), email) != nil {
         return errors.New("email already in use")
     }
     return nil

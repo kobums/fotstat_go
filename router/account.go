@@ -16,15 +16,12 @@ import (
 // in place, keeping the same user id so all of the guest's data (teams,
 // players, matches, records) is preserved. Only guest accounts may upgrade.
 func UpgradeAccount(c *fiber.Ctx) error {
-	user, ok := c.Locals("user").(*models.User)
-	if !ok || user == nil {
-		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
-			"code":    "error",
-			"message": "unauthorized",
-		})
+	user := currentUser(c)
+	if user == nil {
+		return unauthorized(c)
 	}
 
-	if !strings.HasPrefix(user.Email, "guest:") {
+	if !models.IsGuestEmail(user.Email) {
 		return c.JSON(fiber.Map{"code": "error", "message": "이미 가입된 계정입니다"})
 	}
 
@@ -48,9 +45,7 @@ func UpgradeAccount(c *fiber.Ctx) error {
 	userManager := models.NewUserManager(conn)
 
 	// Reject if the email is already used by a different account.
-	var args []interface{}
-	args = append(args, models.Where{Column: "email", Value: body.Email, Compare: "="})
-	if existing := userManager.GetWhere(args); existing != nil && existing.Id != user.Id {
+	if existing := models.FindUserByEmail(conn, body.Email); existing != nil && existing.Id != user.Id {
 		return c.JSON(fiber.Map{"code": "error", "message": "이미 사용 중인 이메일입니다"})
 	}
 
@@ -62,7 +57,7 @@ func UpgradeAccount(c *fiber.Ctx) error {
 
 	name := strings.TrimSpace(body.Name)
 	if name == "" {
-		name = "사용자"
+		name = defaultUserName
 	}
 
 	if err := userManager.UpdateEmail(body.Email, user.Id); err != nil {
@@ -78,40 +73,25 @@ func UpgradeAccount(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{"code": "error", "message": "가입에 실패했습니다"})
 	}
 
-	// The JWT embeds the user's email/name, so re-issue it after the upgrade.
 	updated := &models.User{Id: user.Id, Email: body.Email, Name: name}
-	token := jwt.MakeToken(*updated)
 
 	// Revoke any refresh tokens issued while this was a guest account, then mint
 	// a fresh one for the upgraded session so old guest tokens can't be reused.
 	if err := models.DeleteUserRefreshTokens(conn, updated.Id); err != nil {
 		log.Error().Str("error", err.Error()).Msg("UpgradeAccount: revoke old refresh tokens")
 	}
-	refresh, err := models.CreateRefreshToken(conn, updated.Id)
-	if err != nil {
-		log.Error().Str("error", err.Error()).Msg("UpgradeAccount: create refresh token")
-	}
 
-	resp := fiber.Map{
-		"code":  "ok",
-		"token": token,
-		"user":  updated,
-	}
-	if refresh != "" {
-		resp["refresh"] = refresh
-	}
-	return c.JSON(resp)
+	// The JWT embeds the user's email/name, so re-issue it after the upgrade.
+	return c.JSON(issueSession(conn, updated, "UpgradeAccount: create refresh token"))
 }
 
 // Logout revokes the authenticated user's refresh tokens server-side so a
 // stolen or leaked token can no longer renew a session after sign-out. The
 // client still discards its local copies; this severs the server end too.
 func Logout(c *fiber.Ctx) error {
-	user, ok := c.Locals("user").(*models.User)
-	if !ok || user == nil {
-		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
-			"code": "error", "message": "unauthorized",
-		})
+	user := currentUser(c)
+	if user == nil {
+		return unauthorized(c)
 	}
 
 	conn := models.NewConnection()
@@ -131,12 +111,9 @@ func Logout(c *fiber.Ctx) error {
 // data owned by them. Foreign keys are declared ON DELETE CASCADE, so deleting
 // the user_tb row cascades to teams, players, matches, quarters and records.
 func DeleteAccount(c *fiber.Ctx) error {
-	user, ok := c.Locals("user").(*models.User)
-	if !ok || user == nil {
-		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
-			"code":    "error",
-			"message": "unauthorized",
-		})
+	user := currentUser(c)
+	if user == nil {
+		return unauthorized(c)
 	}
 
 	conn := models.NewConnection()

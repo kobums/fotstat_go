@@ -37,10 +37,7 @@ var JwtAuthRequired = func(c *fiber.Ctx) error {
 
 	log.Info().Msg("Jwt header is broken")
 
-	return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
-		"code":    "error",
-		"message": "unauthorized",
-	})
+	return unauthorized(c)
 }
 
 // jwtLoginBody 는 POST /api/jwt 본문. JSON 과 form(x-www-form-urlencoded,
@@ -65,19 +62,10 @@ func JwtLogin(c *fiber.Ctx) error {
 }
 
 func JwtAuth(c *fiber.Ctx, email string, password string) map[string]interface{} {
-	// 소셜 로그인은 현재 User 모델에 ConnectId 컬럼이 없으므로 임시로 제외했습니다.
-	// 추후 DB 구조 확장이 필요합니다.
-
 	conn := models.NewConnection()
 	defer conn.Close()
 
-	userManager := models.NewUserManager(conn)
-
-	// 이메일로 유저 검색 (GetByEmail 대신 GetWhere 사용)
-	var args []interface{}
-	args = append(args, models.Where{Column: "email", Value: email, Compare: "="})
-	item := userManager.GetWhere(args)
-
+	item := models.FindUserByEmail(conn, email)
 	if item == nil {
 		return map[string]interface{}{
 			"code":    "error",
@@ -85,7 +73,6 @@ func JwtAuth(c *fiber.Ctx, email string, password string) map[string]interface{}
 		}
 	}
 
-	// 비밀번호 확인 (Passwd -> Password 컬럼명 변경 적용)
 	if !jwt.CheckPasswd(item.Password, password) {
 		return map[string]interface{}{
 			"code":    "error",
@@ -93,30 +80,5 @@ func JwtAuth(c *fiber.Ctx, email string, password string) map[string]interface{}
 		}
 	}
 
-	// 로그인 성공 처리
-	// gym 프로젝트에 있던 ipblock, systemlog, loginlog 관련 로직은
-	// fotstat 프로젝트에 해당 테이블들이 없으므로 제거했습니다.
-
-	item.Password = ""
-
-	token := jwt.MakeToken(*item)
-
-	// Issue a long-lived refresh token so the client can stay signed in after
-	// the access JWT expires. Best-effort: never block login if it fails.
-	refresh, err := models.CreateRefreshToken(conn, item.Id)
-	if err != nil {
-		log.Error().Str("error", err.Error()).Msg("JwtAuth: create refresh token")
-	}
-
-	resp := map[string]interface{}{
-		"code":  "ok",
-		"token": token,
-		"user":  item,
-	}
-	// Only advertise a refresh token when one was actually issued; an empty
-	// string would otherwise be stored by the client as a useless token.
-	if refresh != "" {
-		resp["refresh"] = refresh
-	}
-	return resp
+	return issueSession(conn, item, "JwtAuth: create refresh token")
 }

@@ -16,7 +16,6 @@ import (
 
 	"fotstat/global/apple"
 	"fotstat/global/config"
-	"fotstat/global/jwt"
 	"fotstat/global/log"
 	"fotstat/models"
 )
@@ -46,9 +45,9 @@ const (
 )
 
 var (
-	appleKeyCache     *appleJWKSet
-	appleKeyCacheAt   time.Time
-	appleKeyCacheMu   sync.Mutex
+	appleKeyCache   *appleJWKSet
+	appleKeyCacheAt time.Time
+	appleKeyCacheMu sync.Mutex
 )
 
 func getAppleKeys() (*appleJWKSet, error) {
@@ -144,23 +143,20 @@ func AppleAuth(c *fiber.Ctx) error {
 
 	email := claims.Email
 	if email == "" {
-		email = fmt.Sprintf("apple:%s", claims.Sub)
+		email = models.AppleEmailPrefix + claims.Sub
 	}
 
 	conn := models.NewConnection()
 	defer conn.Close()
 
 	userManager := models.NewUserManager(conn)
-
-	var args []interface{}
-	args = append(args, models.Where{Column: "email", Value: email, Compare: "="})
-	user := userManager.GetWhere(args)
+	user := models.FindUserByEmail(conn, email)
 
 	if user != nil {
 		// Apple only returns the real name on the first authorization. If we now
 		// received a real name but the stored one is empty or the default
 		// placeholder, backfill it onto the existing user.
-		if body.Name != "" && (user.Name == "" || user.Name == "Apple 사용자") {
+		if body.Name != "" && (user.Name == "" || user.Name == appleUserName) {
 			if err := userManager.UpdateName(body.Name, user.Id); err != nil {
 				log.Error().Str("error", err.Error()).Msg("Apple auth: update name")
 			} else {
@@ -170,7 +166,7 @@ func AppleAuth(c *fiber.Ctx) error {
 	} else {
 		name := body.Name
 		if name == "" {
-			name = "Apple 사용자"
+			name = appleUserName
 		}
 
 		newUser := &models.UserUpdate{
@@ -203,23 +199,7 @@ func AppleAuth(c *fiber.Ctx) error {
 		}
 	}
 
-	user.Password = ""
-	token := jwt.MakeToken(*user)
-
-	// Issue our own long-lived refresh token (distinct from Apple's) so the app
-	// can renew the access JWT without a fresh Sign in with Apple round-trip.
-	refresh, err := models.CreateRefreshToken(conn, user.Id)
-	if err != nil {
-		log.Error().Str("error", err.Error()).Msg("Apple auth: create app refresh token")
-	}
-
-	resp := fiber.Map{
-		"code":  "ok",
-		"token": token,
-		"user":  user,
-	}
-	if refresh != "" {
-		resp["refresh"] = refresh
-	}
-	return c.JSON(resp)
+	// Our own long-lived refresh token (distinct from Apple's) lets the app
+	// renew the access JWT without a fresh Sign in with Apple round-trip.
+	return c.JSON(issueSession(conn, user, "Apple auth: create app refresh token"))
 }
