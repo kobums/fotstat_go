@@ -4,10 +4,12 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,9 +34,23 @@ type appleJWKSet struct {
 }
 
 type appleClaims struct {
-	Sub   string `json:"sub"`
-	Email string `json:"email"`
+	Sub           string    `json:"sub"`
+	Email         string    `json:"email"`
+	EmailVerified appleBool `json:"email_verified"`
 	gjwt.StandardClaims
+}
+
+// appleBool 은 Apple 이 문자열("true")이나 불리언(true)으로 보내는 값을 받는다.
+type appleBool bool
+
+func (b *appleBool) UnmarshalJSON(data []byte) error {
+	switch string(data) {
+	case `true`, `"true"`:
+		*b = true
+	default:
+		*b = false
+	}
+	return nil
 }
 
 // appleBundleID is the audience (aud) value Apple sets in the identity token.
@@ -102,6 +118,7 @@ var appleKeys = &appleKeyStore{}
 func (s *appleKeyStore) get(force bool) (*appleJWKSet, error) {
 	s.mu.Lock()
 	// 목록이 있으면 최소 간격 안에는 다시 받지 않는다(실패한 직후에도). 그 밖에는 만료됐거나 force 일 때만 받는다.
+	// 목록이 아예 없으면(시작 직후 Apple 장애) 쓸 키가 없으므로 매번 다시 받는다(동시 요청은 한 번으로 합쳐진다).
 	recentlyTried := time.Since(s.attemptedAt) < appleKeysMinRefetch
 	expired := time.Since(s.fetchedAt) >= appleKeysTTL
 	if s.keys != nil && (recentlyTried || (!force && !expired)) {
@@ -126,6 +143,9 @@ func (s *appleKeyStore) get(force bool) (*appleJWKSet, error) {
 	s.mu.Unlock()
 
 	keys, err := fetchAppleKeys()
+	if err == nil && (keys == nil || len(keys.Keys) == 0) {
+		err = errors.New("apple keys: empty key set")
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -173,6 +193,9 @@ func findAppleKey(keys *appleJWKSet, kid string) *appleJWK {
 }
 
 func rsaPublicKey(key appleJWK) (*rsa.PublicKey, error) {
+	if key.Kty != "RSA" {
+		return nil, fmt.Errorf("unexpected key type: %s", key.Kty)
+	}
 	nBytes, err := base64.RawURLEncoding.DecodeString(key.N)
 	if err != nil {
 		return nil, err
@@ -180,6 +203,9 @@ func rsaPublicKey(key appleJWK) (*rsa.PublicKey, error) {
 	eBytes, err := base64.RawURLEncoding.DecodeString(key.E)
 	if err != nil {
 		return nil, err
+	}
+	if len(eBytes) == 0 || len(eBytes) > 4 {
+		return nil, fmt.Errorf("unexpected RSA exponent size: %d", len(eBytes))
 	}
 	return &rsa.PublicKey{
 		N: new(big.Int).SetBytes(nBytes),
@@ -253,6 +279,7 @@ func AppleAuth(c *fiber.Ctx) error {
 	if err := c.BodyParser(&body); err != nil || body.IdentityToken == "" {
 		return c.JSON(fiber.Map{"code": "error", "message": "identityToken required"})
 	}
+	body.Name = strings.TrimSpace(body.Name)
 
 	claims, err := verifyAppleIdentity(body.IdentityToken)
 	if err != nil {
@@ -263,23 +290,33 @@ func AppleAuth(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{"code": "error", "message": "Apple 인증에 실패했습니다"})
 	}
 	sub := claims.Sub
-	subOnlyEmail := models.AppleEmailPrefix + sub
+	appleSubEmail := models.AppleEmailPrefix + sub
 
+	// Apple 이 확인한 이메일만 계정을 찾거나 만드는 데 쓴다(관리형 Apple 계정은 확인되지 않은 이메일을 줄 수 있다).
 	email := claims.Email
-	if email == "" {
-		email = subOnlyEmail
+	if email == "" || !bool(claims.EmailVerified) {
+		email = appleSubEmail
 	}
 
 	conn := models.NewConnection()
 	defer conn.Close()
 
 	userManager := models.NewUserManager(conn)
+	failed := func() error {
+		return c.JSON(fiber.Map{"code": "error", "message": "Apple 로그인에 실패했습니다"})
+	}
 
-	// 1) Apple 고정 ID(sub)로 찾는다. 표가 아직 없으면(마이그레이션 전) 예전처럼 이메일로만 찾는다.
+	// 1) Apple 고정 ID(sub)로 찾는다. 표가 아직 없을 때(마이그레이션 전)만 예전처럼 이메일로만 찾는다.
+	//    그 밖의 조회 오류에서 이메일로 내려가면 다른 Apple ID 의 계정에 들어갈 수 있으므로 실패로 끝낸다.
 	user, err := models.FindUserByAppleSub(conn, sub)
-	identityReady := err == nil
+	identityReady := true
 	if err != nil {
-		log.Error().Str("error", err.Error()).Msg("Apple auth: find by sub")
+		if !models.IsMissingTable(err) {
+			log.Error().Str("error", err.Error()).Msg("Apple auth: find by sub")
+			return failed()
+		}
+		log.Warn().Msg("Apple auth: apple_identity_tb missing, falling back to email lookup (apply migration_014)")
+		identityReady = false
 	}
 
 	if user == nil {
@@ -288,7 +325,7 @@ func AppleAuth(c *fiber.Ctx) error {
 		if existing != nil && identityReady {
 			if existingSub, err = models.AppleSubOfUser(conn, existing.Id); err != nil {
 				log.Error().Str("error", err.Error()).Msg("Apple auth: sub of user")
-				return c.JSON(fiber.Map{"code": "error", "message": "Apple 로그인에 실패했습니다"})
+				return failed()
 			}
 		}
 
@@ -300,35 +337,56 @@ func AppleAuth(c *fiber.Ctx) error {
 		switch planAppleLogin(existing, existingSub, sub, body.CreateNewAccount) {
 		case applePlanLinkExisting:
 			user = existing
+			if existingSub == "" && identityReady {
+				// 처음 sub 를 연결하는 예전 계정. 그 전에 발급된 우리 refresh token 을 모두 끊는다
+				// (예전에는 게스트가 이메일을 바꿔 비밀번호 없는 "남의 이메일 계정"을 만들 수 있었다).
+				if err := models.DeleteUserRefreshTokens(conn, user.Id); err != nil {
+					log.Error().Str("error", err.Error()).Msg("Apple auth: revoke old refresh tokens")
+					return failed()
+				}
+			}
 		case applePlanAskChoice:
 			// 선점 의심 계정을 찾을 수 있게 id 만 남긴다(이메일은 남기지 않는다).
 			log.Warn().Int64("user", existing.Id).Msg("Apple auth: email belongs to another account")
 			return c.JSON(fiber.Map{
 				"code":    "error",
 				"reason":  appleEmailInUseReason,
-				"message": "이 이메일로 가입한 계정이 이미 있습니다. 이메일과 비밀번호로 로그인하거나, Apple로 새 계정을 만들 수 있습니다",
+				"message": "이 이메일로 가입한 계정이 이미 있습니다. 그 계정으로 로그인하거나, Apple로 새 계정을 만들 수 있습니다",
 			})
 		case applePlanCreate:
-			if user, err = createAppleUser(userManager, email, name); err != nil {
+			if user, err = createAppleUser(conn, userManager, email, name, sub, identityReady); err != nil {
 				return c.JSON(fiber.Map{"code": "error", "message": "사용자 생성에 실패했습니다"})
 			}
 		case applePlanCreateSeparate:
-			// 이메일이 겹치므로 apple:<sub> 로 만든다. 그 이메일의 계정이 이미 있으면 이 Apple ID 의 것이다
-			// (':' 가 든 이메일은 가입·업그레이드로 만들 수 없다). 비밀번호가 없을 때만 그 계정에 들어간다.
-			if other := models.FindUserByEmail(conn, subOnlyEmail); other != nil {
-				if !appleLinkAllowed(other) {
-					log.Warn().Int64("user", other.Id).Msg("Apple auth: apple:<sub> account has a password")
-					return c.JSON(fiber.Map{"code": "error", "message": "Apple 로그인에 실패했습니다"})
+			// 이메일이 겹치므로 apple:<sub> 로 만든다. 그 이메일의 계정이 이미 있으면 이 Apple ID 가 만든 것일 때만
+			// (바이트까지 같은 이메일, 비밀번호 없음, 다른 sub 가 연결되지 않음) 그 계정에 들어간다.
+			if other := models.FindUserByEmail(conn, appleSubEmail); other != nil {
+				otherSub := ""
+				if identityReady {
+					if otherSub, err = models.AppleSubOfUser(conn, other.Id); err != nil {
+						log.Error().Str("error", err.Error()).Msg("Apple auth: sub of user")
+						return failed()
+					}
+				}
+				if other.Email != appleSubEmail || !appleLinkAllowed(other) || (otherSub != "" && otherSub != sub) {
+					log.Warn().Int64("user", other.Id).Msg("Apple auth: apple:<sub> account is not linkable")
+					return failed()
 				}
 				user = other
-			} else if user, err = createAppleUser(userManager, subOnlyEmail, name); err != nil {
+			} else if user, err = createAppleUser(conn, userManager, appleSubEmail, name, sub, identityReady); err != nil {
 				return c.JSON(fiber.Map{"code": "error", "message": "사용자 생성에 실패했습니다"})
 			}
 		}
 
+		// 연결에 실패하면(다른 sub·사용자와 충돌 포함) 세션을 주지 않는다.
 		if identityReady {
 			if err := models.LinkAppleSub(conn, user.Id, sub); err != nil {
-				log.Error().Str("error", err.Error()).Msg("Apple auth: link sub")
+				if errors.Is(err, models.ErrAppleSubConflict) {
+					log.Warn().Int64("user", user.Id).Msg("Apple auth: link conflict")
+				} else {
+					log.Error().Str("error", err.Error()).Msg("Apple auth: link sub")
+				}
+				return failed()
 			}
 		}
 	}
@@ -361,15 +419,27 @@ func AppleAuth(c *fiber.Ctx) error {
 }
 
 // createAppleUser 는 Apple 로그인으로 비밀번호 없는 계정을 만든다.
-func createAppleUser(userManager *models.UserManager, email, name string) (*models.User, error) {
+// 같은 Apple ID 의 첫 로그인이 동시에 들어와 이메일이 겹치면(1062), 먼저 만든 쪽이 연결한 계정을 sub 로 찾아 쓴다.
+// 오류 원문에는 이메일이 들어 있어 로그에 남기지 않는다.
+func createAppleUser(conn *models.Connection, userManager *models.UserManager, email, name, sub string, identityReady bool) (*models.User, error) {
 	if !models.IsValidUserName(name) {
 		name = appleUserName
 	}
 	if err := userManager.Insert(&models.UserUpdate{Email: email, Password: "", Name: name}); err != nil {
-		log.Error().Str("error", err.Error()).Msg("Apple auth: insert user")
-		return nil, err
+		if models.IsDuplicateKey(err) && identityReady {
+			if user, findErr := models.FindUserByAppleSub(conn, sub); findErr == nil && user != nil {
+				return user, nil
+			}
+		}
+		log.Error().Bool("duplicate", models.IsDuplicateKey(err)).Msg("Apple auth: insert user failed")
+		return nil, errors.New("insert user failed")
 	}
-	return &models.User{Id: userManager.GetIdentity(), Email: email, Name: name}, nil
+	id := userManager.GetIdentity()
+	if id == 0 {
+		log.Error().Msg("Apple auth: no id for new user")
+		return nil, errors.New("no id for new user")
+	}
+	return &models.User{Id: id, Email: email, Name: name}, nil
 }
 
 // appleLinkAllowed 는 Apple 로그인으로 이메일이 같은 기존 계정에 들어가도 되는지 본다.

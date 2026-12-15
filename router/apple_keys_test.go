@@ -1,12 +1,14 @@
 package router
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -93,28 +95,91 @@ func TestAppleKeysFallBackToCacheOnFailure(t *testing.T) {
 }
 
 func TestAppleKeysConcurrentFetchOnce(t *testing.T) {
-	release := make(chan struct{})
-	calls := stubAppleKeys(t, func(int32) (*appleJWKSet, error) {
-		<-release
-		return testKeySet("k1"), nil
-	})
-	store := &appleKeyStore{}
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		calls := stubAppleKeys(t, func(int32) (*appleJWKSet, error) {
+			<-release
+			return testKeySet("k1"), nil
+		})
+		store := &appleKeyStore{}
 
-	var wg sync.WaitGroup
-	for i := 0; i < 10; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if _, err := store.get(false); err != nil {
-				t.Error(err)
+		var wg sync.WaitGroup
+		for i := 0; i < 10; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, err := store.get(false); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		// 열 개 모두 받기를 기다리는 상태(하나는 받는 중, 나머지는 그 결과를 기다림)가 될 때까지
+		synctest.Wait()
+		close(release)
+		wg.Wait()
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("fetch calls = %d, want 1", got)
+		}
+	})
+}
+
+func TestAppleKeysWaitersGetErrorWithoutCache(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		stubAppleKeys(t, func(int32) (*appleJWKSet, error) {
+			<-release
+			return nil, errors.New("apple down")
+		})
+		store := &appleKeyStore{}
+
+		errs := make(chan error, 5)
+		for i := 0; i < 5; i++ {
+			go func() {
+				_, err := store.get(false)
+				errs <- err
+			}()
+		}
+		synctest.Wait()
+		close(release)
+		for i := 0; i < 5; i++ {
+			if err := <-errs; err == nil {
+				t.Fatal("every waiter must get the error when there is no cached key set")
 			}
-		}()
+		}
+	})
+}
+
+func TestAppleKeysRejectEmptySet(t *testing.T) {
+	stubAppleKeys(t, func(int32) (*appleJWKSet, error) { return nil, nil })
+	if _, err := (&appleKeyStore{}).get(false); err == nil {
+		t.Fatal("nil key set must be an error")
 	}
-	time.Sleep(50 * time.Millisecond)
-	close(release)
-	wg.Wait()
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("fetch calls = %d, want 1", got)
+}
+
+func TestRSAPublicKeyRejectsBadKeys(t *testing.T) {
+	if _, err := rsaPublicKey(appleJWK{Kty: "EC", N: "AQAB", E: "AQAB"}); err == nil {
+		t.Error("non-RSA key must fail")
+	}
+	if _, err := rsaPublicKey(appleJWK{Kty: "RSA", N: "AQAB", E: "AQIDBAUGBwgJ"}); err == nil {
+		t.Error("oversized exponent must fail")
+	}
+}
+
+func TestAppleBoolAcceptsStringAndBool(t *testing.T) {
+	for raw, want := range map[string]bool{
+		`{"email_verified":true}`:    true,
+		`{"email_verified":"true"}`:  true,
+		`{"email_verified":false}`:   false,
+		`{"email_verified":"false"}`: false,
+		`{}`:                         false,
+	} {
+		var c appleClaims
+		if err := json.Unmarshal([]byte(raw), &c); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if bool(c.EmailVerified) != want {
+			t.Errorf("%s: got %v want %v", raw, c.EmailVerified, want)
+		}
 	}
 }
 
