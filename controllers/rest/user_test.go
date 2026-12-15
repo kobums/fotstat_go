@@ -2,6 +2,7 @@ package rest
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"fotstat/models"
@@ -23,6 +24,8 @@ func TestCheckUserUpdate(t *testing.T) {
 		{"비밀번호", models.UserUpdate{Password: "new-password", Name: "a"}, "", errCredentialChange},
 		{"다른 이메일", models.UserUpdate{Email: "attacker@example.com", Name: "a"}, "", errCredentialChange},
 		{"빈 이름", models.UserUpdate{Name: "  "}, "", errNameRequired},
+		{"100자 이름", models.UserUpdate{Name: strings.Repeat("가", 100)}, strings.Repeat("가", 100), nil},
+		{"101자 이름", models.UserUpdate{Name: strings.Repeat("가", 101)}, "", errNameTooLong},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

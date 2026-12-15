@@ -31,6 +31,7 @@ func checkSignupEmail(c *UserController, email string) error {
 var (
     errCredentialChange   = errors.New("email and password cannot be changed here")
     errNameRequired       = errors.New("name is required")
+    errNameTooLong        = errors.New("name is too long")
     errUpdateFailed       = errors.New("update failed")
     errPasswordRequired   = errors.New("password is required")
     errPasswordHashFailed = errors.New("password hash failed")
@@ -359,6 +360,9 @@ func checkUserUpdate(currentEmail string, item *models.UserUpdate) (string, erro
     name := strings.TrimSpace(item.Name)
     if name == "" {
         return "", errNameRequired
+    }
+    if !models.IsValidUserName(name) {
+        return "", errNameTooLong
     }
     return name, nil
 }
