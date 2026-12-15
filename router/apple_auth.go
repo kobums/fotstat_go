@@ -153,6 +153,8 @@ func AppleAuth(c *fiber.Ctx) error {
 	user := models.FindUserByEmail(conn, email)
 
 	if user != nil && !appleLinkAllowed(user) {
+		// 선점 의심 계정을 찾을 수 있게 id 만 남긴다(이메일은 남기지 않는다).
+		log.Warn().Int64("user", user.Id).Msg("Apple auth: email belongs to a password account")
 		return c.JSON(fiber.Map{"code": "error", "message": "이미 이메일로 가입된 계정입니다. 이메일과 비밀번호로 로그인해 주세요"})
 	}
 

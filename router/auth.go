@@ -5,6 +5,7 @@ import (
 	"fotstat/global/log"
 	"fotstat/models"
 	"net/url"
+	"strings"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -65,7 +66,8 @@ func JwtAuth(c *fiber.Ctx, email string, password string) map[string]interface{}
 	conn := models.NewConnection()
 	defer conn.Close()
 
-	item := models.FindUserByEmail(conn, email)
+	// 가입·업그레이드가 앞뒤 공백을 떼고 저장하므로 로그인도 같게 뗀다.
+	item := models.FindUserByEmail(conn, strings.TrimSpace(email))
 	if item == nil {
 		return map[string]interface{}{
 			"code":    "error",

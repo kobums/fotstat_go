@@ -38,7 +38,7 @@ func UpgradeAccount(c *fiber.Ctx) error {
 	if body.Email == "" || body.Password == "" {
 		return c.JSON(fiber.Map{"code": "error", "message": "이메일과 비밀번호를 입력해주세요"})
 	}
-	if models.IsReservedEmail(body.Email) {
+	if !models.IsValidAccountEmail(body.Email) {
 		return c.JSON(fiber.Map{"code": "error", "message": "사용할 수 없는 이메일입니다"})
 	}
 	if len(body.Password) > jwt.MaxPasswordBytes {
@@ -48,7 +48,12 @@ func UpgradeAccount(c *fiber.Ctx) error {
 	conn := models.NewConnection()
 	defer conn.Close()
 
-	userManager := models.NewUserManager(conn)
+	// 게스트인지는 토큰이 아니라 DB 의 현재 이메일로 본다. 업그레이드 뒤에도 옛 게스트 access 토큰이
+	// 만료 전까지 유효해서, 토큰만 보면 그 토큰으로 이메일·비밀번호를 다시 바꿀 수 있다.
+	current := models.NewUserManager(conn).Get(user.Id)
+	if current == nil || !models.IsGuestEmail(current.Email) {
+		return c.JSON(fiber.Map{"code": "error", "message": "이미 가입된 계정입니다"})
+	}
 
 	// Reject if the email is already used by a different account.
 	if existing := models.FindUserByEmail(conn, body.Email); existing != nil && existing.Id != user.Id {
@@ -66,17 +71,14 @@ func UpgradeAccount(c *fiber.Ctx) error {
 		name = defaultUserName
 	}
 
-	if err := userManager.UpdateEmail(body.Email, user.Id); err != nil {
-		log.Error().Str("error", err.Error()).Msg("UpgradeAccount: update email")
+	upgraded, err := models.UpgradeGuestAccount(conn, user.Id, body.Email, hashed, name)
+	if err != nil {
+		log.Error().Str("error", err.Error()).Msg("UpgradeAccount: update user")
 		return c.JSON(fiber.Map{"code": "error", "message": "가입에 실패했습니다"})
 	}
-	if err := userManager.UpdatePassword(hashed, user.Id); err != nil {
-		log.Error().Str("error", err.Error()).Msg("UpgradeAccount: update password")
-		return c.JSON(fiber.Map{"code": "error", "message": "가입에 실패했습니다"})
-	}
-	if err := userManager.UpdateName(name, user.Id); err != nil {
-		log.Error().Str("error", err.Error()).Msg("UpgradeAccount: update name")
-		return c.JSON(fiber.Map{"code": "error", "message": "가입에 실패했습니다"})
+	if !upgraded {
+		// 위 확인과 이 UPDATE 사이에 다른 요청이 먼저 업그레이드했다.
+		return c.JSON(fiber.Map{"code": "error", "message": "이미 가입된 계정입니다"})
 	}
 
 	updated := &models.User{Id: user.Id, Email: body.Email, Name: name}

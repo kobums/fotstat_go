@@ -15,11 +15,11 @@ type UserController struct {
 	controllers.Controller
 }
 
-// checkSignupEmail 은 가입 시 이메일이 비었거나, guest:·apple: 예약 접두사이거나,
+// checkSignupEmail 은 가입 시 이메일 형식이 맞지 않거나(models.IsValidAccountEmail),
 // 이미 사용 중이면 에러를 돌려준다.
 func checkSignupEmail(c *UserController, email string) error {
     email = strings.TrimSpace(email)
-    if email == "" || models.IsReservedEmail(email) {
+    if !models.IsValidAccountEmail(email) {
         return errors.New("invalid email")
     }
     if models.FindUserByEmail(c.NewConnection(), email) != nil {
@@ -30,6 +30,8 @@ func checkSignupEmail(c *UserController, email string) error {
 
 var (
     errCredentialChange   = errors.New("email and password cannot be changed here")
+    errNameRequired       = errors.New("name is required")
+    errUpdateFailed       = errors.New("update failed")
     errPasswordRequired   = errors.New("password is required")
     errPasswordHashFailed = errors.New("password hash failed")
 )
@@ -55,7 +57,7 @@ func hashPassword(plain string) (string, error) {
         return "", err
     }
     if err != nil {
-        log.Error().Str("error", err.Error()).Msg("signup: hash password")
+        log.Error().Str("error", err.Error()).Msg("hash password")
         return "", errPasswordHashFailed
     }
     return hashed, nil
@@ -321,41 +323,44 @@ func (c *UserController) Update(item *models.UserUpdate) {
         return
     }
 
-    // 비밀번호·이메일은 이 경로로 바꾸지 않는다. 현재 비밀번호 확인도, 바꾼 뒤 refresh token
-    // 폐기도 없어서 access 토큰 하나만 새도 계정을 영구히 가져갈 수 있기 때문이다.
-    // (웹·iOS 모두 이 경로를 쓰지 않는다. 바꾸는 기능이 생기면 현재 비밀번호 확인과 토큰 폐기를 갖춘 전용 경로로 만든다.)
-    if item.Password != "" {
-        c.Error(errCredentialChange)
-        return
-    }
-
 	conn := c.NewConnection()
-
 	manager := models.NewUserManager(conn)
 
-    // manager.Update 는 모든 컬럼을 덮어쓰므로 이메일·비밀번호·가입일은 현재 값으로 채운다.
     current := manager.Get(item.Id)
     if current == nil {
         c.Error(errForbidden)
         return
     }
-    item.Email = strings.TrimSpace(item.Email)
-    if item.Email != "" && item.Email != current.Email {
-        c.Error(errCredentialChange)
-        return
-    }
-    item.Email = current.Email
-    item.Password = current.Password
-    if item.Createddate == "" {
-        item.Createddate = current.Createddate
-    }
-
-    err := manager.Update(item)
+    name, err := checkUserUpdate(current.Email, item)
     if err != nil {
-        c.Set("code", "error")    
-        c.Set("error", err)
+        c.Error(err)
         return
     }
+    // manager.Update 는 모든 컬럼을 덮어쓰고 수정일까지 비우므로 쓰지 않는다. 이름 한 칸만 바꾼다.
+    if err := manager.UpdateName(name, item.Id); err != nil {
+        log.Error().Str("error", err.Error()).Msg("user update: name")
+        c.Error(errUpdateFailed)
+        return
+    }
+}
+
+// checkUserUpdate 는 PUT /api/user 입력을 검사하고 저장할 이름을 돌려준다. 이 경로는 이름만 바꾼다.
+// 비밀번호·이메일은 바꾸지 않는다. 현재 비밀번호 확인도, 바꾼 뒤 refresh token 폐기도 없어서
+// access 토큰 하나만 새도 계정을 영구히 가져갈 수 있기 때문이다. 웹·iOS 모두 이 경로를 쓰지 않는다.
+// 바꾸는 기능이 생기면 현재 비밀번호 확인과 토큰 폐기를 갖춘 전용 경로로 만든다.
+// 이메일은 비우거나 현재 값(정렬처럼 대소문자 무시)을 보내면 받아들이고 바꾸지 않는다.
+func checkUserUpdate(currentEmail string, item *models.UserUpdate) (string, error) {
+    if item.Password != "" {
+        return "", errCredentialChange
+    }
+    if email := strings.TrimSpace(item.Email); email != "" && !strings.EqualFold(email, currentEmail) {
+        return "", errCredentialChange
+    }
+    name := strings.TrimSpace(item.Name)
+    if name == "" {
+        return "", errNameRequired
+    }
+    return name, nil
 }
 
 func (c *UserController) Delete(item *models.User) {
