@@ -152,6 +152,12 @@ func AppleAuth(c *fiber.Ctx) error {
 	userManager := models.NewUserManager(conn)
 	user := models.FindUserByEmail(conn, email)
 
+	if user != nil && !appleLinkAllowed(user) {
+		// 선점 의심 계정을 찾을 수 있게 id 만 남긴다(이메일은 남기지 않는다).
+		log.Warn().Int64("user", user.Id).Msg("Apple auth: email belongs to a password account")
+		return c.JSON(fiber.Map{"code": "error", "message": "이미 이메일로 가입된 계정입니다. 이메일과 비밀번호로 로그인해 주세요"})
+	}
+
 	if user != nil {
 		// Apple only returns the real name on the first authorization. If we now
 		// received a real name but the stored one is empty or the default
@@ -202,4 +208,12 @@ func AppleAuth(c *fiber.Ctx) error {
 	// Our own long-lived refresh token (distinct from Apple's) lets the app
 	// renew the access JWT without a fresh Sign in with Apple round-trip.
 	return c.JSON(issueSession(conn, user, "Apple auth: create app refresh token"))
+}
+
+// appleLinkAllowed 는 Apple 로그인으로 이메일이 같은 기존 계정에 들어가도 되는지 본다.
+// Apple 로그인이 만든 계정(비밀번호 없음)만 허용한다. 이메일 가입은 이메일 확인을 하지 않아서,
+// 남의 이메일로 비밀번호 가입을 먼저 해 두면 나중에 그 사람이 Apple 로그인을 할 때 공격자가
+// 만든 계정에 들어가게 된다(계정 선점). 비밀번호가 있는 계정은 이메일·비밀번호로만 로그인한다.
+func appleLinkAllowed(user *models.User) bool {
+	return user.Password == ""
 }
