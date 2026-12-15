@@ -8,6 +8,8 @@ import (
 	"fotstat/models"
 
     "strings"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 type UserController struct {
@@ -27,9 +29,28 @@ func checkSignupEmail(c *UserController, email string) error {
     return nil
 }
 
+var (
+    errPasswordTooLong  = errors.New("password too long")
+    errPasswordHashFail = errors.New("password hash failed")
+)
+
+// hashPassword 는 비밀번호를 bcrypt 로 해시한다. bcrypt 는 72바이트를 넘는
+// 비밀번호를 받지 않으므로 그때는 errPasswordTooLong 을 돌려준다.
+// 오류가 나면 호출부는 저장을 멈춰야 한다. 원문이 DB 에 들어가면 안 된다.
+func hashPassword(plain string) (string, error) {
+    hashed, err := jwt.GeneratePasswd(plain)
+    if errors.Is(err, bcrypt.ErrPasswordTooLong) {
+        return "", errPasswordTooLong
+    }
+    if err != nil {
+        return "", errPasswordHashFail
+    }
+    return hashed, nil
+}
+
 // prepareSignup 은 가입(Insert·Insertbatch) 입력을 정리·검증하고 비밀번호를 해시한다.
 // id 지정 삽입을 막고, 이메일은 앞뒤 공백을 뗀 뒤 checkSignupEmail 로 검사한다.
-// 해시 실패 시 비밀번호를 바꾸지 않는 것은 기존 동작 그대로다.
+// 해시에 실패하면 가입을 거절한다.
 func prepareSignup(c *UserController, item *models.UserUpdate) error {
     item.Id = 0
     item.Email = strings.TrimSpace(item.Email)
@@ -39,9 +60,11 @@ func prepareSignup(c *UserController, item *models.UserUpdate) error {
     if item.Password == "" {
         return errors.New("password is required")
     }
-    if hashed, err := jwt.GeneratePasswd(item.Password); err == nil {
-        item.Password = hashed
+    hashed, err := hashPassword(item.Password)
+    if err != nil {
+        return err
     }
+    item.Password = hashed
     return nil
 }
 
@@ -311,9 +334,9 @@ func (c *UserController) Update(item *models.UserUpdate) {
     }
 
     if item.Password != "" {
-        hashed, err := jwt.GeneratePasswd(item.Password)
+        hashed, err := hashPassword(item.Password)
         if err != nil {
-            c.Error(errors.New("password update failed"))
+            c.Error(err)
             return
         }
         item.Password = hashed
