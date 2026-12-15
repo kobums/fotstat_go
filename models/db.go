@@ -9,6 +9,7 @@ import (
 	"regexp"
 
 	"database/sql"
+	"sync"
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -87,8 +88,13 @@ type Connection struct {
 	Isolation bool
 }
 
+// Close 는 요청이 끝났을 때 부른다. 연결 풀은 프로세스 전체가 함께 쓰므로 닫지 않고,
+// 끝내지 않은 트랜잭션만 되돌려 그 연결을 풀에 돌려준다.
 func (c *Connection) Close() {
-	c.Conn.Close()
+	if c == nil {
+		return
+	}
+	c.Rollback()
 }
 
 func (c *Connection) IsConnect() bool {
@@ -116,13 +122,23 @@ func (c *Connection) Begin() {
 		return
 	}
 
-	c.Tx, _ = c.Conn.Begin()
+	tx, err := c.Conn.Begin()
+	if err != nil {
+		// 트랜잭션 없이 계속하면 Exec 가 nil Tx 를 써서 멈추므로, 실패를 남기고 트랜잭션 없이 둔다.
+		log.Error().Str("error", err.Error()).Msg("SQL: begin transaction")
+		return
+	}
+	c.Tx = tx
 	c.Transaction = true
 	c.Isolation = true
 }
 
 func (c *Connection) Commit() error {
+	if !c.Transaction {
+		return nil
+	}
 	c.Transaction = false
+	c.Isolation = false
 	return c.Tx.Commit()
 }
 
@@ -136,62 +152,67 @@ func (c *Connection) Rollback() {
 		log.Error().Msg(err.Error())
 	}
 	c.Transaction = false
+	c.Isolation = false
 }
 
+// 프로세스 전체가 함께 쓰는 연결 풀. 예전에는 요청마다 sql.Open 으로 풀을 새로 만들고 닫아서
+// 요청마다 TCP 연결과 인증을 처음부터 다시 했고, 동시 요청이 몰리면 DB 연결 수도 제한 없이 늘었다.
+var (
+	sharedDB   *sql.DB
+	sharedDBMu sync.Mutex
+)
+
+// 같은 MariaDB 를 다른 서비스와 함께 쓰므로(max_connections 기본 151) 풀 크기를 넉넉하되 작게 둔다.
+const (
+	maxOpenConns    = 25
+	maxIdleConns    = 10
+	connMaxLifetime = 5 * time.Minute
+	connMaxIdleTime = time.Minute
+)
+
+func sharedPool() (*sql.DB, error) {
+	sharedDBMu.Lock()
+	defer sharedDBMu.Unlock()
+
+	if sharedDB != nil {
+		return sharedDB, nil
+	}
+
+	// sql.Open 은 연결하지 않고 설정만 검사한다(실패는 드라이버 이름이 틀린 경우뿐).
+	// 실제 연결은 첫 쿼리 때 맺고, 끊긴 연결은 database/sql 이 알아서 다시 맺는다.
+	db, err := sql.Open(config.Database.TypeString, config.Database.ConnectionString)
+	if err != nil {
+		return nil, err
+	}
+
+	db.SetMaxOpenConns(maxOpenConns)
+	db.SetMaxIdleConns(maxIdleConns)
+	db.SetConnMaxLifetime(connMaxLifetime)
+	db.SetConnMaxIdleTime(connMaxIdleTime)
+
+	sharedDB = db
+	return sharedDB, nil
+}
+
+// GetConnection 은 공유 풀을 쓰는 요청 단위 Connection 을 돌려준다. 실패하면 nil.
 func GetConnection() *Connection {
-	conn, err := sql.Open(config.Database.TypeString, config.Database.ConnectionString)
+	db, err := sharedPool()
 	if err != nil {
 		log.Error().Msg(err.Error())
 		return nil
 	}
 
-	conn.SetMaxOpenConns(100)
-	conn.SetMaxIdleConns(10)
-	conn.SetConnMaxLifetime(5 * time.Minute)
-
 	return &Connection{
-		Conn: conn,
-		Tx: nil,
+		Conn:        db,
+		Tx:          nil,
 		Transaction: false,
 	}
 }
 
+// NewConnection 은 GetConnection 과 같다. sql.Open 의 실패는 다시 시도해도 바뀌지 않으므로
+// 예전처럼 최대 3.6초 동안 기다리며 다시 시도하지 않는다.
 func NewConnection() *Connection {
-	db := GetConnection()
-
-	if db != nil {
-		return db
-	}
-
-	time.Sleep(100 * time.Millisecond)
-
-	db = GetConnection()
-
-	if db != nil {
-		return db
-	}
-
-	time.Sleep(500 * time.Millisecond)
-
-	db = GetConnection()
-
-	if db != nil {
-		return db
-	}
-
-	time.Sleep(1 * time.Second)
-
-	db = GetConnection()
-
-	if db != nil {
-		return db
-	}
-
-	time.Sleep(2 * time.Second)
-
-	db = GetConnection()
-
-	return db
+	return GetConnection()
 }
 
 func QueryArray(db *Connection, query string, items []interface{}) (*sql.Rows, error) {
