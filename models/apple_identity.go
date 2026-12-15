@@ -7,8 +7,8 @@ import (
 	"github.com/go-sql-driver/mysql"
 )
 
-// ErrAppleSubConflict 는 sub 나 사용자가 이미 다른 쪽과 연결돼 있어 연결하지 못했다는 뜻이다.
-var ErrAppleSubConflict = errors.New("apple sub is linked to another user")
+// ErrAppleSubConflict 는 sub 가 다른 사용자와, 또는 사용자가 다른 sub 와 이미 연결돼 있어 연결하지 못했다는 뜻이다.
+var ErrAppleSubConflict = errors.New("apple sub or user already linked elsewhere")
 
 // IsMissingTable 은 표가 없다는 오류(MySQL 1146)인지 본다. apple_identity_tb 마이그레이션 전인지 가릴 때 쓴다.
 func IsMissingTable(err error) bool {
@@ -27,7 +27,7 @@ func IsDuplicateKey(err error) bool {
 // 사용자를 지우면 ON DELETE CASCADE 로 함께 지워진다.
 
 // FindUserByAppleSub 은 sub 가 연결된 사용자를 돌려준다. 없으면 (nil, nil).
-// 표가 없는 등 조회에 실패하면 오류를 돌려준다(호출부는 예전처럼 이메일로만 찾는다).
+// 조회에 실패하면 오류를 돌려준다. 호출부는 표가 없을 때(IsMissingTable)만 예전처럼 이메일로 찾고, 그 밖에는 실패로 끝낸다.
 func FindUserByAppleSub(conn *Connection, sub string) (*User, error) {
 	if !conn.IsConnect() {
 		return nil, sql.ErrConnDone

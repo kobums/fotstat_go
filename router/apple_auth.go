@@ -295,6 +295,10 @@ func AppleAuth(c *fiber.Ctx) error {
 	// Apple 이 확인한 이메일만 계정을 찾거나 만드는 데 쓴다(관리형 Apple 계정은 확인되지 않은 이메일을 줄 수 있다).
 	email := claims.Email
 	if email == "" || !bool(claims.EmailVerified) {
+		if email != "" {
+			// 예전에 이 이메일로 만든 계정이 있었다면 사용자는 새 계정으로 갈라진다. 알아챌 수 있게 남긴다(이메일은 남기지 않음).
+			log.Warn().Msg("Apple auth: email not verified, using apple:<sub> account")
+		}
 		email = appleSubEmail
 	}
 
@@ -334,7 +338,16 @@ func AppleAuth(c *fiber.Ctx) error {
 			name = appleUserName
 		}
 
-		switch planAppleLogin(existing, existingSub, sub, body.CreateNewAccount) {
+		plan := planAppleLogin(existing, existingSub, sub, body.CreateNewAccount)
+		if plan == applePlanLinkExisting && !strings.EqualFold(existing.Email, email) {
+			// DB 비교(_ci)는 악센트·전각 등 다른 이메일도 같게 본다. 대소문자만 다른 같은 이메일일 때만 연결한다.
+			plan = applePlanAskChoice
+			if body.CreateNewAccount {
+				plan = applePlanCreateSeparate
+			}
+		}
+
+		switch plan {
 		case applePlanLinkExisting:
 			user = existing
 			if existingSub == "" && identityReady {
@@ -371,6 +384,13 @@ func AppleAuth(c *fiber.Ctx) error {
 				if other.Email != appleSubEmail || !appleLinkAllowed(other) || (otherSub != "" && otherSub != sub) {
 					log.Warn().Int64("user", other.Id).Msg("Apple auth: apple:<sub> account is not linkable")
 					return failed()
+				}
+				if otherSub == "" && identityReady {
+					// 처음 연결하는 계정이면 기존 계정 연결과 같이 그 전 refresh token 을 끊는다.
+					if err := models.DeleteUserRefreshTokens(conn, other.Id); err != nil {
+						log.Error().Str("error", err.Error()).Msg("Apple auth: revoke old refresh tokens")
+						return failed()
+					}
 				}
 				user = other
 			} else if user, err = createAppleUser(conn, userManager, appleSubEmail, name, sub, identityReady); err != nil {
