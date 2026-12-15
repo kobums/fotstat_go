@@ -183,7 +183,7 @@ func sharedPool() (*sql.DB, error) {
 		return sharedDB, nil
 	}
 
-	// sql.Open 은 연결하지 않고 설정만 검사한다(드라이버 이름, DSN 형식). 그래서 실패하면 다시 시도해도 같다.
+	// sql.Open 은 연결하지 않고 설정만 검사한다(드라이버 이름, mysql 은 DSN 형식도). 그래서 실패하면 다시 시도해도 같다.
 	// 실제 연결은 첫 쿼리 때 맺고, 끊긴 연결은 database/sql 이 알아서 다시 맺는다.
 	db, err := sql.Open(config.Database.TypeString, config.Database.ConnectionString)
 	if err != nil {

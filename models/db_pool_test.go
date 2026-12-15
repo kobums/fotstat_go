@@ -80,8 +80,26 @@ func TestNilConnectionIsSafe(t *testing.T) {
 
 func TestCommitWithoutTransactionFails(t *testing.T) {
 	c := &Connection{}
-	if err := c.Commit(); err == nil {
-		t.Fatal("Commit without Begin must return an error")
+	if err := c.Commit(); !errors.Is(err, sql.ErrTxDone) {
+		t.Fatalf("Commit without Begin must return sql.ErrTxDone, got %v", err)
 	}
 	c.Rollback() // 트랜잭션이 없으면 아무 일도 하지 않는다
+}
+
+func TestBeginFailureReturnsError(t *testing.T) {
+	db, err := sql.Open("mysql", "user:pass@tcp(127.0.0.1:1)/none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close() // 닫힌 풀에서는 Begin 이 바로 실패한다
+	c := &Connection{Conn: db}
+	if err := c.Begin(); err == nil {
+		t.Fatal("Begin on a closed pool must return an error")
+	}
+	if c.Transaction {
+		t.Fatal("failed Begin must not leave the connection in a transaction")
+	}
+	if err := c.Commit(); !errors.Is(err, sql.ErrTxDone) {
+		t.Fatalf("Commit after failed Begin must fail, got %v", err)
+	}
 }

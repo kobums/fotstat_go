@@ -9,6 +9,7 @@ import (
 	"path"
 	"strings"
 	"syscall"
+	"time"
 
 	"fotstat/global"
 	"fotstat/global/config"
@@ -21,6 +22,9 @@ import (
 	"github.com/gofiber/fiber/v2/middleware/compress"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 )
+
+// 끝낼 때 처리 중인 요청을 기다리는 최대 시간
+const shutdownTimeout = 30 * time.Second
 
 func Http() {
 	log.Info().Str("service", "HTTP").Msg("Start Service")
@@ -101,11 +105,26 @@ func Http() {
 		syscall.SIGINT,
 		syscall.SIGTERM,
 		syscall.SIGQUIT)
+	// Shutdown 은 리스너를 닫자마자 Listen 을 돌려보내므로, 그대로 두면 main 이 끝나 처리 중인 요청이 끊기고
+	// 아래 정리도 실행되지 않는다. 신호로 끝날 때는 정리가 끝날 때까지 Http() 가 기다린다.
+	signaled := make(chan struct{})
+	done := make(chan struct{})
 	go func() {
 		<-c
+		close(signaled)
 		log.Info().Msg("Gracefully shutting down...")
-		_ = app.Shutdown()
+		if err := app.ShutdownWithTimeout(shutdownTimeout); err != nil {
+			log.Error().Str("error", err.Error()).Msg("Shutdown")
+		}
 		models.ClosePool()
+		close(done)
+	}()
+	defer func() {
+		select {
+		case <-signaled:
+			<-done
+		default:
+		}
 	}()
 
 	if config.Mode == "develop" || !config.Tls.Use {
