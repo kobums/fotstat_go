@@ -97,8 +97,9 @@ func (c *Connection) Close() {
 	c.Rollback()
 }
 
+// IsConnect 는 쓸 수 있는 연결인지 본다. NewConnection 이 실패해 nil 을 받았어도 멈추지 않는다.
 func (c *Connection) IsConnect() bool {
-	return c.Conn != nil
+	return c != nil && c.Conn != nil
 }
 
 func (c *Connection) Exec(query string, params ...interface{}) (sql.Result, error) {
@@ -117,25 +118,29 @@ func (c *Connection) Query(query string, params ...interface{}) (*sql.Rows, erro
     }
 }
 
-func (c *Connection) Begin() {
+// Begin 은 트랜잭션을 시작한다. 실패하면 오류를 돌려주고 트랜잭션 없이 둔다.
+// 호출자는 오류를 확인해야 한다(무시하고 쓰면 각 문장이 따로 반영된다).
+func (c *Connection) Begin() error {
 	if c.Transaction {
-		return
+		return nil
 	}
 
 	tx, err := c.Conn.Begin()
 	if err != nil {
-		// 트랜잭션 없이 계속하면 Exec 가 nil Tx 를 써서 멈추므로, 실패를 남기고 트랜잭션 없이 둔다.
 		log.Error().Str("error", err.Error()).Msg("SQL: begin transaction")
-		return
+		return err
 	}
 	c.Tx = tx
 	c.Transaction = true
 	c.Isolation = true
+	return nil
 }
 
+// Commit 은 트랜잭션을 끝낸다. 진행 중인 트랜잭션이 없으면(Begin 실패 등) sql.ErrTxDone 을 돌려줘,
+// 여러 쓰기가 한 번에 반영됐다고 잘못 믿지 않게 한다.
 func (c *Connection) Commit() error {
 	if !c.Transaction {
-		return nil
+		return sql.ErrTxDone
 	}
 	c.Transaction = false
 	c.Isolation = false
@@ -178,7 +183,7 @@ func sharedPool() (*sql.DB, error) {
 		return sharedDB, nil
 	}
 
-	// sql.Open 은 연결하지 않고 설정만 검사한다(실패는 드라이버 이름이 틀린 경우뿐).
+	// sql.Open 은 연결하지 않고 설정만 검사한다(드라이버 이름, DSN 형식). 그래서 실패하면 다시 시도해도 같다.
 	// 실제 연결은 첫 쿼리 때 맺고, 끊긴 연결은 database/sql 이 알아서 다시 맺는다.
 	db, err := sql.Open(config.Database.TypeString, config.Database.ConnectionString)
 	if err != nil {
@@ -206,6 +211,16 @@ func GetConnection() *Connection {
 		Conn:        db,
 		Tx:          nil,
 		Transaction: false,
+	}
+}
+
+// ClosePool 은 서버를 끝낼 때 공유 풀을 닫는다.
+func ClosePool() {
+	sharedDBMu.Lock()
+	defer sharedDBMu.Unlock()
+	if sharedDB != nil {
+		sharedDB.Close()
+		sharedDB = nil
 	}
 }
 

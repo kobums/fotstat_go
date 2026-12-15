@@ -13,6 +13,7 @@ import (
 	"fotstat/global"
 	"fotstat/global/config"
 	"fotstat/global/log"
+	"fotstat/models"
 	"fotstat/router"
 
 	"github.com/gofiber/contrib/fiberzerolog"
@@ -104,6 +105,7 @@ func Http() {
 		<-c
 		log.Info().Msg("Gracefully shutting down...")
 		_ = app.Shutdown()
+		models.ClosePool()
 	}()
 
 	if config.Mode == "develop" || !config.Tls.Use {

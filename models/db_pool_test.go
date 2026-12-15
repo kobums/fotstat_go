@@ -69,3 +69,19 @@ func TestNewConnectionFailsFastWithoutDriver(t *testing.T) {
 		t.Fatalf("NewConnection must not retry with sleeps, took %v", d)
 	}
 }
+
+func TestNilConnectionIsSafe(t *testing.T) {
+	var c *Connection
+	if c.IsConnect() {
+		t.Fatal("nil connection must not report connected")
+	}
+	c.Close() // 멈추지 않아야 한다
+}
+
+func TestCommitWithoutTransactionFails(t *testing.T) {
+	c := &Connection{}
+	if err := c.Commit(); err == nil {
+		t.Fatal("Commit without Begin must return an error")
+	}
+	c.Rollback() // 트랜잭션이 없으면 아무 일도 하지 않는다
+}
