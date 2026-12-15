@@ -67,11 +67,21 @@ func CheckPasswd(dbPasswd string, inputPasswd string) bool {
 	return err == nil
 }
 
+// MaxPasswordBytes 는 bcrypt 가 받는 비밀번호 최대 길이(바이트)다. 한글은 24자까지다.
+const MaxPasswordBytes = 72
+
+// ErrPasswordTooLong 은 비밀번호가 MaxPasswordBytes 를 넘을 때 돌려준다.
+var ErrPasswordTooLong = errors.New("password too long (max 72 bytes)")
+
+// GeneratePasswd 는 비밀번호를 bcrypt 로 해시한다.
+// 오류가 나면 호출부는 저장을 멈춰야 한다. 원문이 DB 에 들어가면 안 된다.
 func GeneratePasswd(passwd string) (string, error) {
+	if len(passwd) > MaxPasswordBytes {
+		return "", ErrPasswordTooLong
+	}
 	hashedPasswd, err := bcrypt.GenerateFromPassword([]byte(passwd), bcrypt.DefaultCost)
 	if err != nil {
 		return "", err
-	} else {
-		return string(hashedPasswd), err
 	}
+	return string(hashedPasswd), nil
 }

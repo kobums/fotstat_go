@@ -38,6 +38,9 @@ func UpgradeAccount(c *fiber.Ctx) error {
 	if body.Email == "" || body.Password == "" {
 		return c.JSON(fiber.Map{"code": "error", "message": "이메일과 비밀번호를 입력해주세요"})
 	}
+	if len(body.Password) > jwt.MaxPasswordBytes {
+		return c.JSON(fiber.Map{"code": "error", "message": "비밀번호는 72바이트(한글 24자)까지 쓸 수 있습니다"})
+	}
 
 	conn := models.NewConnection()
 	defer conn.Close()

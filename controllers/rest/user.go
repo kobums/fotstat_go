@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fotstat/controllers"
 	"fotstat/global/jwt"
+	"fotstat/global/log"
 	"fotstat/models"
 
     "strings"
@@ -27,21 +28,55 @@ func checkSignupEmail(c *UserController, email string) error {
     return nil
 }
 
+var (
+    errPasswordRequired   = errors.New("password is required")
+    errPasswordHashFailed = errors.New("password hash failed")
+)
+
+// checkPassword 는 DB 를 보지 않고 할 수 있는 비밀번호 검사다. 비었거나
+// bcrypt 상한(jwt.MaxPasswordBytes)을 넘으면 에러를 돌려준다.
+func checkPassword(plain string) error {
+    if plain == "" {
+        return errPasswordRequired
+    }
+    if len(plain) > jwt.MaxPasswordBytes {
+        return jwt.ErrPasswordTooLong
+    }
+    return nil
+}
+
+// hashPassword 는 비밀번호를 bcrypt 로 해시한다. 상한을 넘으면 jwt.ErrPasswordTooLong 을,
+// 그 밖의 실패는 원인을 로그로 남기고 errPasswordHashFailed 를 돌려준다.
+// 오류가 나면 호출부는 저장을 멈춰야 한다. 원문이 DB 에 들어가면 안 된다.
+func hashPassword(plain string) (string, error) {
+    hashed, err := jwt.GeneratePasswd(plain)
+    if errors.Is(err, jwt.ErrPasswordTooLong) {
+        return "", err
+    }
+    if err != nil {
+        log.Error().Str("error", err.Error()).Msg("hash password")
+        return "", errPasswordHashFailed
+    }
+    return hashed, nil
+}
+
 // prepareSignup 은 가입(Insert·Insertbatch) 입력을 정리·검증하고 비밀번호를 해시한다.
-// id 지정 삽입을 막고, 이메일은 앞뒤 공백을 뗀 뒤 checkSignupEmail 로 검사한다.
-// 해시 실패 시 비밀번호를 바꾸지 않는 것은 기존 동작 그대로다.
+// id 지정 삽입을 막는다. 비밀번호를 먼저 검사해 잘못된 입력으로 DB 를 조회하지 않게 하고,
+// 이메일은 앞뒤 공백을 뗀 뒤 checkSignupEmail 로 검사한다. 해시에 실패하면 가입을 거절한다.
 func prepareSignup(c *UserController, item *models.UserUpdate) error {
     item.Id = 0
     item.Email = strings.TrimSpace(item.Email)
+    if err := checkPassword(item.Password); err != nil {
+        return err
+    }
     if err := checkSignupEmail(c, item.Email); err != nil {
         return err
     }
-    if item.Password == "" {
-        return errors.New("password is required")
+    hashed, err := hashPassword(item.Password)
+    if err != nil {
+        return err
     }
-    if hashed, err := jwt.GeneratePasswd(item.Password); err == nil {
-        item.Password = hashed
-    }
+    item.Password = hashed
     return nil
 }
 
@@ -311,9 +346,9 @@ func (c *UserController) Update(item *models.UserUpdate) {
     }
 
     if item.Password != "" {
-        hashed, err := jwt.GeneratePasswd(item.Password)
+        hashed, err := hashPassword(item.Password)
         if err != nil {
-            c.Error(errors.New("password update failed"))
+            c.Error(err)
             return
         }
         item.Password = hashed
