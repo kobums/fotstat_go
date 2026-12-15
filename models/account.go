@@ -17,6 +17,15 @@ func IsGuestEmail(email string) bool {
 	return strings.HasPrefix(email, GuestEmailPrefix)
 }
 
+// IsReservedEmail 은 서버가 만드는 계정용 접두사(guest:, apple:)로 시작하는지 본다.
+// 일반 가입·이메일 변경·게스트 업그레이드에는 쓸 수 없다. u_email 은 대소문자를 가리지 않는
+// 정렬(utf8mb4_unicode_ci)이라 "APPLE:<sub>" 로 먼저 가입해도 Apple 계정과 같은 이메일이 되므로
+// 대소문자를 무시하고 비교한다.
+func IsReservedEmail(email string) bool {
+	lower := strings.ToLower(strings.TrimSpace(email))
+	return strings.HasPrefix(lower, GuestEmailPrefix) || strings.HasPrefix(lower, AppleEmailPrefix)
+}
+
 // FindUserByEmail 은 이메일이 같은 사용자를 돌려준다. 없으면 nil.
 func FindUserByEmail(conn *Connection, email string) *User {
 	return NewUserManager(conn).GetWhere([]interface{}{

@@ -7,6 +7,9 @@ import (
 
 	"fotstat/global/jwt"
 	"fotstat/models"
+
+	"github.com/gofiber/fiber/v2"
+	"github.com/valyala/fasthttp"
 )
 
 func TestHashPassword(t *testing.T) {
@@ -71,5 +74,25 @@ func TestPrepareSignupRejectsBadPassword(t *testing.T) {
 				t.Fatalf("id must be cleared, got %d", item.Id)
 			}
 		})
+	}
+}
+
+// PUT /api/user 는 비밀번호를 바꾸지 않는다. DB 에 닿기 전에 거절해야 한다(이 테스트에는 DB 가 없다).
+func TestUserUpdateRejectsPasswordChange(t *testing.T) {
+	app := fiber.New()
+	ctx := app.AcquireCtx(&fasthttp.RequestCtx{})
+	defer app.ReleaseCtx(ctx)
+	ctx.Locals("user", &models.User{Id: 7})
+
+	c := &UserController{}
+	c.Controller = *newTestController()
+	c.Context = ctx
+	c.Update(&models.UserUpdate{Id: 7, Password: "new-password"})
+
+	if got := c.Result["message"]; got != errCredentialChange.Error() {
+		t.Fatalf("message = %v, want %q", got, errCredentialChange.Error())
+	}
+	if c.Connection != nil {
+		t.Fatal("must reject before opening a DB connection")
 	}
 }

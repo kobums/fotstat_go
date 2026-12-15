@@ -15,11 +15,11 @@ type UserController struct {
 	controllers.Controller
 }
 
-// checkSignupEmail 은 가입 시 이메일이 비었거나, guest: 예약 접두사이거나,
+// checkSignupEmail 은 가입 시 이메일이 비었거나, guest:·apple: 예약 접두사이거나,
 // 이미 사용 중이면 에러를 돌려준다.
 func checkSignupEmail(c *UserController, email string) error {
     email = strings.TrimSpace(email)
-    if email == "" || models.IsGuestEmail(email) {
+    if email == "" || models.IsReservedEmail(email) {
         return errors.New("invalid email")
     }
     if models.FindUserByEmail(c.NewConnection(), email) != nil {
@@ -29,6 +29,7 @@ func checkSignupEmail(c *UserController, email string) error {
 }
 
 var (
+    errCredentialChange   = errors.New("email and password cannot be changed here")
     errPasswordRequired   = errors.New("password is required")
     errPasswordHashFailed = errors.New("password hash failed")
 )
@@ -54,7 +55,7 @@ func hashPassword(plain string) (string, error) {
         return "", err
     }
     if err != nil {
-        log.Error().Str("error", err.Error()).Msg("hash password")
+        log.Error().Str("error", err.Error()).Msg("signup: hash password")
         return "", errPasswordHashFailed
     }
     return hashed, nil
@@ -320,40 +321,33 @@ func (c *UserController) Update(item *models.UserUpdate) {
         return
     }
 
+    // 비밀번호·이메일은 이 경로로 바꾸지 않는다. 현재 비밀번호 확인도, 바꾼 뒤 refresh token
+    // 폐기도 없어서 access 토큰 하나만 새도 계정을 영구히 가져갈 수 있기 때문이다.
+    // (웹·iOS 모두 이 경로를 쓰지 않는다. 바꾸는 기능이 생기면 현재 비밀번호 확인과 토큰 폐기를 갖춘 전용 경로로 만든다.)
+    if item.Password != "" {
+        c.Error(errCredentialChange)
+        return
+    }
+
 	conn := c.NewConnection()
 
 	manager := models.NewUserManager(conn)
 
-    // manager.Update 는 모든 컬럼을 덮어쓰므로, 비어 온 값은 현재 값으로 채워
-    // 비밀번호가 빈 문자열로 지워지는 것을 막고, 이메일 변경 시에는 가입과 같은
-    // 검증(빈 값·guest: 접두사·타 계정과 중복)을 적용한다.
+    // manager.Update 는 모든 컬럼을 덮어쓰므로 이메일·비밀번호·가입일은 현재 값으로 채운다.
     current := manager.Get(item.Id)
     if current == nil {
         c.Error(errForbidden)
         return
     }
     item.Email = strings.TrimSpace(item.Email)
-    if item.Email == "" {
-        item.Email = current.Email
-    } else if item.Email != current.Email {
-        if err := checkSignupEmail(c, item.Email); err != nil {
-            c.Error(err)
-            return
-        }
+    if item.Email != "" && item.Email != current.Email {
+        c.Error(errCredentialChange)
+        return
     }
+    item.Email = current.Email
+    item.Password = current.Password
     if item.Createddate == "" {
         item.Createddate = current.Createddate
-    }
-
-    if item.Password != "" {
-        hashed, err := hashPassword(item.Password)
-        if err != nil {
-            c.Error(err)
-            return
-        }
-        item.Password = hashed
-    } else {
-        item.Password = current.Password
     }
 
     err := manager.Update(item)
